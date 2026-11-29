@@ -9,7 +9,7 @@ An AI-assisted financial verification and invoice risk assessment system designe
 ![Streamlit](https://img.shields.io/badge/Streamlit-Frontend-red)
 ![Gemini](https://img.shields.io/badge/Google-Gemini_AI-blue)
 ![Database](https://img.shields.io/badge/Database-SQLite-green)
-![Tests](https://img.shields.io/badge/Tests-77_Passed-brightgreen)
+![Tests](https://img.shields.io/badge/Tests-78_Passed-brightgreen)
 ![Version](https://img.shields.io/badge/Version-1.0.0-orange)
 
 ---
@@ -380,16 +380,20 @@ The project includes automated unit and integration tests.
 | Duplicate Detection | 9 |
 | Risk Engine | 18 |
 | Exception Handler | 12 |
-| Processing Pipeline | 12 |
-| **Total** | **77** |
+| Processing Pipeline | 13 |
+| **Total** | **78** |
 
-Run the complete test suite:
+Install development dependencies and run the complete test suite:
+
+```bash
+pip install -r requirements-dev.txt
+```
 
 ```bash
 python -m pytest tests/ -v
 ```
 
-The recorded development test run completed with 77 passing tests and no test failures.
+The recorded development test run completed with 78 passing tests and no test failures.
 
 External AI responses are mocked in relevant automated tests. Live AI behavior is evaluated separately through manual demonstration scenarios.
 
