@@ -6,7 +6,7 @@ from uuid import uuid4
 from decimal import Decimal, ROUND_HALF_UP
 from datetime import datetime, timezone
 
-from sqlalchemy import select, or_
+from sqlalchemy import select, or_, text, func
 from sqlalchemy.exc import IntegrityError
 
 from backend.database import get_db
@@ -155,6 +155,48 @@ def save_invoice(invoice, validation, matching, duplicate, risk):
 
     with get_db() as db:
 
+        # Acquire SQLite write reservation before final verification.
+        if db.get_bind().dialect.name != "sqlite":
+            return None, "Unsupported registration transaction backend."
+
+        db.execute(text("BEGIN IMMEDIATE"))
+
+        # Recheck current vendor, PO, goods receipts and billed balance
+        # using the same transaction that registers the invoice.
+
+        fresh_matching = match_invoice(
+            invoice,
+            session=db
+        )
+
+        if (
+            fresh_matching.get("status") != "MATCHED"
+            or not fresh_matching.get("is_matched")
+            or fresh_matching.get("vendor_id")
+            != matching.get("vendor_id")
+            or fresh_matching.get("po_id")
+            != matching.get("po_id")
+            or fresh_matching.get("matched_items")
+            != matching.get("matched_items")
+        ):
+            return None, (
+                "Final registration verification failed. "
+                "Vendor, PO or available billing balance "
+                "must be reviewed again."
+            )
+
+        fresh_duplicate = detect_duplicate(
+            invoice,
+            vendor_id=fresh_matching["vendor_id"],
+            po_id=fresh_matching["po_id"],
+            session=db
+        )
+
+        if fresh_duplicate.get("status") != "CLEAR":
+            return None, (
+                "Final registration duplicate check failed."
+            )
+
         existing = db.scalar(
             select(Invoice).where(
                 or_(
@@ -162,8 +204,8 @@ def save_invoice(invoice, validation, matching, duplicate, risk):
                     (
                         (Invoice.vendor_id == matching["vendor_id"])
                         & (
-                            Invoice.invoice_number
-                            == invoice["invoice_number"]
+                            func.upper(func.trim(Invoice.invoice_number))
+                            == invoice["invoice_number"].strip().upper()
                         )
                     )
                 )
