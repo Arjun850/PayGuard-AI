@@ -70,6 +70,114 @@ def update_processing_run(run_id, **values):
         if run is None:
             raise ValueError("Processing run not found.")
 
+        failure_result = None
+
+        if (
+            values.get("status") == "FAILED"
+            and values.get("result_json")
+        ):
+
+            failure_result = json.loads(
+                values["result_json"]
+            )
+
+            if run.invoice_id is not None:
+
+                from backend.models import AuditLog
+
+                registered = db.get(
+                    Invoice, run.invoice_id
+                )
+
+                if registered is None:
+                    raise RuntimeError(
+                        "Registered invoice record is missing."
+                    )
+
+                if registered.status == "PAYMENT_READY":
+                    registered.status = "RECOVERY_HOLD"
+
+                message = (
+                    "Invoice registration preserved. "
+                    "Finalization failed. Manual reconciliation "
+                    "is required before payment."
+                )
+
+                evidence = {
+                    "recovery_reason": "FINALIZATION_FAILURE",
+                    "invoice_id": registered.id,
+                    "registration_preserved": True,
+                    "registered_invoice_status": registered.status,
+                    "manual_review_required": True,
+                    "retry_allowed": False,
+                    "billing_balance_reserved": (
+                        registered.status in {
+                            "PAYMENT_READY",
+                            "APPROVED",
+                            "PAID",
+                            "RECOVERY_HOLD",
+                        }
+                    ),
+                }
+
+                failure_result["invoice_id"] = registered.id
+                failure_result["decision"] = "ON_HOLD"
+                failure_result["recovery"] = evidence
+
+                persistence = failure_result.get("persistence") or {}
+                persistence.update({
+                    "saved": True,
+                    "message": message,
+                })
+
+                failure_result["persistence"] = persistence
+
+                failure_result["resolution"] = {
+                    "summary": message,
+                    "root_cause": "Post-registration finalization failure.",
+                    "recommended_action": "Hold payment pending reconciliation.",
+                    "resolution_steps": [
+                        "Verify the registered invoice.",
+                        "Reconcile the processing and accounting records.",
+                        "Obtain authorized human approval before payment.",
+                    ],
+                    "responsible_team": "Accounts Payable",
+                    "requires_review": True,
+                    "generated_by": "RULE_BASED_RECOVERY",
+                    "payment_decision": "ON_HOLD",
+                    "priority": "HIGH",
+                }
+
+                event = AuditLog(
+                    run_id=run_id,
+                    stage="RECOVERY",
+                    action="FINALIZATION_FAILURE",
+                    status="ON_HOLD",
+                    message=message,
+                    evidence_json=json.dumps(evidence),
+                )
+
+                db.add(event)
+                db.flush()
+
+                failure_result.setdefault(
+                    "audit_trail", []
+                ).append({
+                    "stage": event.stage,
+                    "action": event.action,
+                    "status": event.status,
+                    "message": event.message,
+                    "evidence": evidence,
+                    "created_at": (
+                        event.created_at.isoformat()
+                        if event.created_at else None
+                    ),
+                })
+
+                values["result_json"] = json.dumps(
+                    failure_result, default=str
+                )
+
         for key, value in values.items():
             setattr(run, key, value)
 
@@ -93,6 +201,8 @@ def update_processing_run(run_id, **values):
 
             if previous is not None:
                 previous.superseded = True
+
+        return failure_result
 
 
 def save_invoice(
@@ -203,6 +313,22 @@ def save_invoice(
         # Recheck current vendor, PO, goods receipts and billed balance
         # using the same transaction that registers the invoice.
 
+        # Check duplicate identity before available billing
+        # balance, so confirmed duplicates are always blocked.
+        fresh_duplicate = detect_duplicate(
+            invoice,
+            vendor_id=matching["vendor_id"],
+            po_id=matching["po_id"],
+            session=db
+        )
+
+        registration_evidence["duplicate"] = fresh_duplicate
+
+        if fresh_duplicate.get("status") != "CLEAR":
+            return None, (
+                "Final registration duplicate check failed."
+            )
+
         fresh_matching = match_invoice(
             invoice,
             session=db
@@ -226,20 +352,6 @@ def save_invoice(
                 "must be reviewed again."
             )
 
-        fresh_duplicate = detect_duplicate(
-            invoice,
-            vendor_id=fresh_matching["vendor_id"],
-            po_id=fresh_matching["po_id"],
-            session=db
-        )
-
-        registration_evidence["duplicate"] = fresh_duplicate
-
-        if fresh_duplicate.get("status") != "CLEAR":
-            return None, (
-                "Final registration duplicate check failed."
-            )
-
         existing = db.scalar(
             select(Invoice).where(
                 or_(
@@ -256,6 +368,22 @@ def save_invoice(
         )
 
         if existing:
+            registration_evidence["duplicate"] = {
+                "is_duplicate": True,
+                "status": "DUPLICATE",
+                "matches": [
+                    {
+                        "type": "REGISTRATION_CONFLICT",
+                        "severity": "HIGH",
+                        "message": "Invoice already registered.",
+                        "existing_invoice_id": existing.id,
+                        "existing_invoice_number": (
+                            existing.invoice_number
+                        ),
+                    }
+                ],
+            }
+
             return None, "Invoice already exists in database."
 
         record = Invoice(
@@ -310,6 +438,23 @@ def save_invoice(
 
 
 def process_invoice(file_path, on_stage=None):
+
+    from backend.processing_lock import processing_guard
+
+    with processing_guard() as acquired:
+
+        if not acquired:
+            raise RuntimeError(
+                "Invoice processing is temporarily unavailable."
+            )
+
+        return _process_invoice(
+            file_path,
+            on_stage=on_stage,
+        )
+
+
+def _process_invoice(file_path, on_stage=None):
 
     file_path = Path(file_path)
 
@@ -805,7 +950,7 @@ def process_invoice(file_path, on_stage=None):
 
         result["audit_trail"] = get_audit_trail(run_id)
 
-        update_processing_run(
+        result = update_processing_run(
             run_id,
             status="FAILED",
             current_stage=current_stage,

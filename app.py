@@ -23,6 +23,7 @@ from backend.demo_reset import (
     DemoResetError,
 )
 from backend.startup import initialize_application
+from backend.recovery import recover_interrupted_runs
 from backend.pipeline import (
     process_invoice,
     get_processing_history
@@ -45,17 +46,24 @@ st.set_page_config(
 
 @st.cache_resource(show_spinner=False)
 def initialize_app(demo_mode):
-    return initialize_application(demo_mode)
+    return initialize_application(demo_mode, recover=False)
 
 
 try:
     startup_result = initialize_app(DEMO_MODE)
+    recovery_result = recover_interrupted_runs()
 except Exception:
     st.error(
         "Database initialization failed. "
         "Please contact the application administrator."
     )
     st.stop()
+
+if recovery_result.get("recovered_count", 0):
+    st.warning(
+        f"{recovery_result['recovered_count']} interrupted "
+        "processing run(s) recovered. Review invoice history."
+    )
 
 if DEMO_MODE:
     st.sidebar.caption(

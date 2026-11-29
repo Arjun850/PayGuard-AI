@@ -298,3 +298,21 @@ def test_reset_rolls_back_on_failure(demo_db):
         )
 
     assert counts() == before
+
+
+def test_processing_lock_blocks_demo_reset(demo_db):
+    from backend.processing_lock import processing_guard
+
+    before = counts()
+
+    with processing_guard() as acquired:
+
+        assert acquired is True
+
+        with pytest.raises(DemoResetError):
+            reset_demo_data(
+                TEST_SECRET,
+                "RESET DEMO",
+            )
+
+    assert counts() == before

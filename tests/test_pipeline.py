@@ -1282,3 +1282,124 @@ def test_pipeline_resolution_api_failure_preserves_decision(
     ] == "AI_UNAVAILABLE"
 
     assert result.get("invoice_id") is None
+
+
+def test_late_duplicate_takes_priority_over_billing_balance(
+    setup_pipeline, pdf_file, monkeypatch
+):
+    from backend import pipeline
+
+    update_quantity(setup_pipeline, 50)
+
+    original_save = pipeline.save_invoice
+
+    competing_invoice_ids = []
+
+    def competing_registration(*args, **kwargs):
+
+        existing_id, message = original_save(
+            *args[:5]
+        )
+
+        assert existing_id is not None, message
+
+        competing_invoice_ids.append(existing_id)
+
+        return original_save(*args, **kwargs)
+
+    monkeypatch.setattr(
+        pipeline,
+        "save_invoice",
+        competing_registration,
+    )
+
+    result = pipeline.process_invoice(pdf_file)
+
+    assert result["status"] == "COMPLETED"
+
+    assert result["risk"]["decision"] == (
+        "PAYMENT_READY"
+    )
+
+    assert result["decision"] == "BLOCKED"
+
+    assert result["invoice_id"] is None
+    assert result["persistence"]["saved"] is False
+
+    duplicate = result["persistence"][
+        "registration_evidence"
+    ]["duplicate"]
+
+    assert duplicate["status"] == "DUPLICATE"
+    assert duplicate["is_duplicate"] is True
+
+    assert len(competing_invoice_ids) == 1
+
+    from backend.models import Invoice
+
+    assert count_records(Invoice) == 1
+
+
+def test_post_registration_exception_preserves_invoice(
+    setup_pipeline, pdf_file, monkeypatch
+):
+    import json
+
+    from backend import pipeline, database
+    from backend.models import Invoice, InvoiceItem
+
+    original_update = pipeline.update_processing_run
+
+    def fail_finalization(run_id, **values):
+
+        if values.get("status") == "COMPLETED":
+
+            raise RuntimeError(
+                "Simulated post-registration finalization failure."
+            )
+
+        return original_update(run_id, **values)
+
+    monkeypatch.setattr(
+        pipeline,
+        "update_processing_run",
+        fail_finalization,
+    )
+
+    result = pipeline.process_invoice(pdf_file)
+
+    assert result["status"] == "FAILED"
+    assert result["decision"] == "ON_HOLD"
+    assert result["invoice_id"] is not None
+
+    assert result["recovery"]["registration_preserved"] is True
+    assert result["recovery"]["billing_balance_reserved"] is True
+    assert result["recovery"]["retry_allowed"] is False
+    assert result["recovery"]["manual_review_required"] is True
+
+    assert result["resolution"]["payment_decision"] == "ON_HOLD"
+
+    with database.get_db() as db:
+
+        invoice = db.get(
+            Invoice, result["invoice_id"]
+        )
+
+        assert invoice.status == "RECOVERY_HOLD"
+
+    assert count_records(Invoice) == 1
+    assert count_records(InvoiceItem) == 1
+
+    run = get_run(result["run_id"])
+
+    assert run.status == "FAILED"
+    assert run.invoice_id == result["invoice_id"]
+
+    saved = json.loads(run.result_json)
+
+    assert saved["decision"] == "ON_HOLD"
+    assert saved["recovery"] == result["recovery"]
+
+    assert saved["audit_trail"][-1]["action"] == (
+        "FINALIZATION_FAILURE"
+    )

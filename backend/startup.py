@@ -1,14 +1,22 @@
 from backend.database import init_db
 from backend.seed_data import seed_database
+from backend.recovery import recover_interrupted_runs
 
 
-def initialize_application(demo_mode: bool):
+def initialize_application(demo_mode: bool, recover: bool = True):
+
     if demo_mode is True:
-        return seed_database()
+        result = seed_database()
 
-    init_db()
+    else:
+        init_db()
 
-    return {
-        "status": "INITIALIZED",
-        "demo_mode": False,
-    }
+        result = {
+            "status": "INITIALIZED",
+            "demo_mode": False,
+        }
+
+    if recover:
+        result["recovery"] = recover_interrupted_runs()
+
+    return result

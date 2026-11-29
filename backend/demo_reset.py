@@ -5,6 +5,7 @@ from sqlalchemy import select, delete, text, or_
 
 from backend import config
 from backend.database import get_db
+from backend.processing_lock import processing_guard
 from backend.models import (
     Invoice,
     InvoiceItem,
@@ -48,6 +49,22 @@ def reset_demo_data(secret, confirmation):
         raise DemoResetError(
             "Explicit reset confirmation is required."
         )
+
+    with processing_guard(
+        exclusive=True,
+        blocking=False,
+    ) as acquired:
+
+        if not acquired:
+            raise DemoResetError(
+                "Reset refused: invoice processing "
+                "or recovery is active."
+            )
+
+        return _reset_authorized_demo_data()
+
+
+def _reset_authorized_demo_data():
 
     with get_db() as db:
 

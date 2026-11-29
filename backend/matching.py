@@ -304,7 +304,8 @@ def match_invoice(invoice, session=None):
                     Invoice.status.in_([
                         "PAYMENT_READY",
                         "APPROVED",
-                        "PAID"
+                        "PAID",
+                        "RECOVERY_HOLD"
                     ])
                 )
             )
@@ -511,7 +512,8 @@ def match_invoice(invoice, session=None):
                     Invoice.status.in_([
                         "PAYMENT_READY",
                         "APPROVED",
-                        "PAID"
+                        "PAID",
+                        "RECOVERY_HOLD"
                     ])
                 )
             )
