@@ -1,0 +1,638 @@
+import json
+import time
+
+from pathlib import Path
+from uuid import uuid4
+from decimal import Decimal, ROUND_HALF_UP
+from datetime import datetime, timezone
+
+from sqlalchemy import select, or_
+from sqlalchemy.exc import IntegrityError
+
+from backend.database import get_db
+from backend.models import Invoice, InvoiceItem, ProcessingRun
+from backend.extraction import extract_invoice, calculate_file_hash
+from backend.validation import validate_invoice
+from backend.matching import match_invoice
+from backend.duplicate_detection import detect_duplicate
+from backend.risk_engine import calculate_risk
+from backend.exception_handler import resolve_exception
+from backend.audit import log_event, get_audit_trail
+
+
+def utc_now():
+    return datetime.now(timezone.utc)
+
+
+def to_paise(value):
+
+    return int(
+        (Decimal(str(value)) * 100).quantize(
+            Decimal("1"),
+            rounding=ROUND_HALF_UP
+        )
+    )
+
+
+def to_tax_rate(value):
+
+    return Decimal(
+        str(value or 0).replace("%", "").strip()
+    )
+
+
+def create_processing_run(run_id, filename):
+
+    with get_db() as db:
+
+        run = ProcessingRun(
+            run_id=run_id,
+            filename=filename,
+            status="PROCESSING",
+            current_stage="UPLOAD",
+            started_at=utc_now()
+        )
+
+        db.add(run)
+
+
+def update_processing_run(run_id, **values):
+
+    with get_db() as db:
+
+        run = db.scalar(
+            select(ProcessingRun).where(
+                ProcessingRun.run_id == run_id
+            )
+        )
+
+        if run is None:
+            raise ValueError("Processing run not found.")
+
+        for key, value in values.items():
+            setattr(run, key, value)
+
+
+def save_invoice(invoice, validation, matching, duplicate, risk):
+
+    # Invalid or unverified invoices remain in processing history.
+
+    if not validation.get("is_valid"):
+        return None, "Financial validation failed."
+
+    if not matching.get("vendor_id"):
+        return None, "Vendor could not be verified."
+
+    if duplicate.get("status") != "CLEAR":
+        return None, "Duplicate or potential duplicate detected."
+
+    if risk["decision"] != "PAYMENT_READY":
+        return None, "Invoice requires review before registration."
+
+    subtotal = to_paise(invoice["subtotal"])
+    tax_amount = to_paise(invoice["tax_amount"])
+    total_amount = to_paise(invoice["total_amount"])
+
+    if total_amount != subtotal + tax_amount:
+        return None, "Financial totals do not reconcile."
+
+    prepared_items = []
+
+    matched_items = {
+        item["item_code"]: item
+        for item in matching.get("matched_items", [])
+    }
+
+    for item in invoice.get("items", []):
+
+        quantity = Decimal(str(item["quantity"]))
+
+        if quantity != quantity.to_integral_value():
+            return None, "Fractional quantities are not supported."
+
+        unit_price = Decimal(str(item["unit_price"]))
+        tax_rate = to_tax_rate(item.get("tax_rate"))
+
+        item_tax = to_paise(
+            quantity * unit_price * tax_rate / 100
+        )
+
+        matched = matched_items.get(item.get("item_code"), {})
+
+        prepared_items.append({
+            "po_item_id": matched.get("po_item_id"),
+            "description": (
+                item.get("description")
+                or item.get("item_code")
+                or "Invoice item"
+            ),
+            "quantity": int(quantity),
+            "unit_price": to_paise(unit_price),
+            "tax_amount": item_tax
+        })
+
+    with get_db() as db:
+
+        existing = db.scalar(
+            select(Invoice).where(
+                or_(
+                    Invoice.file_hash == invoice["file_hash"],
+                    (
+                        (Invoice.vendor_id == matching["vendor_id"])
+                        & (
+                            Invoice.invoice_number
+                            == invoice["invoice_number"]
+                        )
+                    )
+                )
+            )
+        )
+
+        if existing:
+            return None, "Invoice already exists in database."
+
+        record = Invoice(
+            invoice_number=invoice["invoice_number"],
+            vendor_id=matching["vendor_id"],
+            po_id=matching.get("po_id"),
+            invoice_date=invoice["invoice_date"],
+            currency=invoice.get("currency", "INR"),
+            subtotal=subtotal,
+            tax_amount=tax_amount,
+            total_amount=total_amount,
+            file_hash=invoice["file_hash"],
+            status=risk["decision"],
+            decision_reason=json.dumps(
+                risk["risk_factors"]
+            )
+        )
+
+        db.add(record)
+        db.flush()
+
+        for item in prepared_items:
+
+            db.add(
+                InvoiceItem(
+                    invoice_id=record.id,
+                    **item
+                )
+            )
+
+        db.flush()
+
+        return record.id, "Invoice saved successfully."
+
+
+def process_invoice(file_path):
+
+    file_path = Path(file_path)
+
+    run_id = str(uuid4())
+    start_time = time.perf_counter()
+
+    create_processing_run(
+        run_id,
+        file_path.name
+    )
+
+    result = {
+        "run_id": run_id,
+        "filename": file_path.name,
+        "status": "PROCESSING"
+    }
+
+    current_stage = "UPLOAD"
+
+    def start_stage(stage):
+
+        nonlocal current_stage
+
+        current_stage = stage
+
+        update_processing_run(
+            run_id,
+            current_stage=stage
+        )
+
+    try:
+
+        # STAGE 1: FILE VERIFICATION
+
+        if not file_path.exists():
+            raise FileNotFoundError("Invoice file not found.")
+
+        if file_path.suffix.lower() != ".pdf":
+            raise ValueError("Only PDF invoices are supported.")
+
+        file_hash = calculate_file_hash(file_path)
+
+        update_processing_run(
+            run_id,
+            file_hash=file_hash
+        )
+
+        log_event(
+            run_id,
+            "UPLOAD",
+            "RECEIVE_INVOICE",
+            "SUCCESS",
+            "Invoice PDF received.",
+            {
+                "filename": file_path.name,
+                "file_hash": file_hash
+            }
+        )
+
+        # STAGE 2: AI EXTRACTION
+
+        start_stage("EXTRACTION")
+
+        invoice = extract_invoice(file_path)
+
+        result["invoice"] = invoice
+
+        log_event(
+            run_id,
+            "EXTRACTION",
+            "EXTRACT_INVOICE",
+            "SUCCESS",
+            "Invoice data extracted successfully.",
+            {
+                "invoice_number": invoice.get("invoice_number"),
+                "total_amount": invoice.get("total_amount"),
+                "items_count": len(invoice.get("items", []))
+            }
+        )
+
+        # STAGE 3: FINANCIAL VALIDATION
+
+        start_stage("VALIDATION")
+
+        validation = validate_invoice(invoice)
+
+        result["validation"] = validation
+
+        log_event(
+            run_id,
+            "VALIDATION",
+            "VALIDATE_INVOICE",
+            validation["status"],
+            "Financial validation completed.",
+            {
+                "errors": validation.get("errors", []),
+                "warnings": validation.get("warnings", [])
+            }
+        )
+
+        # STAGE 4: THREE-WAY MATCHING
+
+        start_stage("MATCHING")
+
+        matching = match_invoice(invoice)
+
+        result["matching"] = matching
+
+        log_event(
+            run_id,
+            "MATCHING",
+            "THREE_WAY_MATCH",
+            matching["status"],
+            "Vendor, PO and goods receipt verification completed.",
+            {
+                "passed_checks": matching["passed_checks"],
+                "failed_checks": matching["failed_checks"],
+                "warning_checks": matching["warning_checks"]
+            }
+        )
+
+        # STAGE 5: DUPLICATE DETECTION
+
+        start_stage("DUPLICATE_DETECTION")
+
+        duplicate = detect_duplicate(
+            invoice,
+            vendor_id=matching.get("vendor_id"),
+            po_id=matching.get("po_id")
+        )
+
+        result["duplicate"] = duplicate
+
+        log_event(
+            run_id,
+            "DUPLICATE_DETECTION",
+            "CHECK_DUPLICATE",
+            duplicate["status"],
+            "Duplicate invoice verification completed.",
+            duplicate
+        )
+
+        # STAGE 6: FINANCIAL RISK ASSESSMENT
+
+        start_stage("RISK_ASSESSMENT")
+
+        risk = calculate_risk(
+            invoice,
+            validation,
+            matching,
+            duplicate
+        )
+
+        result["risk"] = risk
+
+        log_event(
+            run_id,
+            "RISK_ASSESSMENT",
+            "CALCULATE_RISK",
+            "SUCCESS",
+            "Financial risk assessment completed.",
+            risk
+        )
+
+        # STAGE 7: AI EXCEPTION RESOLUTION
+
+        start_stage("EXCEPTION_RESOLUTION")
+
+        resolution = resolve_exception(
+            invoice,
+            validation,
+            matching,
+            duplicate,
+            risk
+        )
+
+        result["resolution"] = resolution
+
+        log_event(
+            run_id,
+            "EXCEPTION_RESOLUTION",
+            "GENERATE_RESOLUTION",
+            "SUCCESS",
+            "Exception resolution report generated.",
+            {
+                "generated_by": resolution["generated_by"],
+                "requires_review": resolution["requires_review"]
+            }
+        )
+
+        # STAGE 8: DATABASE PERSISTENCE
+
+        start_stage("PERSISTENCE")
+
+        try:
+
+            invoice_id, persistence_message = save_invoice(
+                invoice,
+                validation,
+                matching,
+                duplicate,
+                risk
+            )
+
+        except IntegrityError:
+
+            invoice_id = None
+
+            persistence_message = (
+                "Database constraint prevented invoice insertion."
+            )
+
+        result["invoice_id"] = invoice_id
+
+        result["persistence"] = {
+            "saved": invoice_id is not None,
+            "message": persistence_message
+        }
+
+        log_event(
+            run_id,
+            "PERSISTENCE",
+            "SAVE_INVOICE",
+            "SUCCESS" if invoice_id else "NOT_REGISTERED",
+            persistence_message
+        )
+
+        # Fail safely if a payment-ready invoice cannot be saved.
+        # Preserve the original financial risk assessment.
+
+        final_decision = risk["decision"]
+
+        if final_decision == "PAYMENT_READY" and invoice_id is None:
+
+            final_decision = "ON_HOLD"
+
+            # Override the payment recommendation, not the risk score.
+
+            result["resolution"] = {
+                "requires_review": True,
+                "generated_by": "RULE_ENGINE",
+                "summary": (
+                    "Financial checks passed, but invoice "
+                    "registration failed."
+                ),
+                "root_cause": persistence_message,
+                "recommended_action": (
+                    "Do not release payment until the invoice "
+                    "is successfully registered."
+                ),
+                "resolution_steps": [
+                    "Investigate the invoice registration failure.",
+                    "Verify database records and constraints.",
+                    "Resolve the persistence issue.",
+                    "Reprocess the invoice before payment approval."
+                ],
+                "responsible_team": "Accounts Payable / IT Support",
+                "priority": "HIGH",
+                "payment_decision": "ON_HOLD"
+            }
+
+        result["decision"] = final_decision
+
+        result["status"] = "COMPLETED"
+
+        result["processing_time_ms"] = int(
+            (time.perf_counter() - start_time) * 1000
+        )
+
+        # STAGE 9: FINAL DECISION
+
+        start_stage("FINAL_DECISION")
+
+        log_event(
+            run_id,
+            "FINAL_DECISION",
+            "FINALIZE_PROCESSING",
+            final_decision,
+            f"Final payment decision: {final_decision}",
+            {
+                "risk_score": risk["risk_score"],
+                "invoice_id": invoice_id,
+                "original_risk_decision": risk["decision"],
+                "final_payment_decision": final_decision,
+                "requires_review": result["resolution"]["requires_review"],
+                "persistence_message": persistence_message
+            }
+        )
+
+        result["audit_trail"] = get_audit_trail(run_id)
+
+        update_processing_run(
+            run_id,
+            invoice_id=invoice_id,
+            status="COMPLETED",
+            current_stage="COMPLETED",
+            result_json=json.dumps(result, default=str),
+            processing_time_ms=result["processing_time_ms"],
+            completed_at=utc_now()
+        )
+
+        return result
+
+    except Exception as error:
+
+        result["status"] = "FAILED"
+        result["decision"] = "ON_HOLD"
+        result["error"] = str(error)
+        result["failed_stage"] = current_stage
+
+        result["processing_time_ms"] = int(
+            (time.perf_counter() - start_time) * 1000
+        )
+
+        log_event(
+            run_id,
+            current_stage,
+            "PROCESSING_ERROR",
+            "FAILED",
+            str(error)
+        )
+
+        result["audit_trail"] = get_audit_trail(run_id)
+
+        update_processing_run(
+            run_id,
+            status="FAILED",
+            current_stage=current_stage,
+            error_message=str(error),
+            result_json=json.dumps(result, default=str),
+            processing_time_ms=result["processing_time_ms"],
+            completed_at=utc_now()
+        )
+
+        return result
+
+
+def get_processing_history(limit=100):
+
+    with get_db() as db:
+
+        records = db.scalars(
+            select(ProcessingRun)
+            .order_by(ProcessingRun.id.desc())
+            .limit(limit)
+        ).all()
+
+        return [
+            {
+                "run_id": record.run_id,
+                "invoice_id": record.invoice_id,
+                "filename": record.filename,
+                "status": record.status,
+                "current_stage": record.current_stage,
+                "processing_time_ms": record.processing_time_ms,
+                "started_at": (
+                    record.started_at.isoformat()
+                    if record.started_at else None
+                ),
+                "result": json.loads(record.result_json)
+                if record.result_json else None
+            }
+            for record in records
+        ]
+
+
+if __name__ == "__main__":
+
+    import sys
+
+    if len(sys.argv) < 2:
+
+        print(
+            "Usage: python -m backend.pipeline <invoice.pdf>"
+        )
+
+        sys.exit(1)
+
+    result = process_invoice(sys.argv[1])
+
+    print("\n" + "=" * 65)
+    print("PAYGUARD AI - INTEGRATED BACKEND PIPELINE")
+    print("=" * 65)
+
+    print("Run ID:", result["run_id"])
+    print("Filename:", result["filename"])
+    print("Processing Status:", result["status"])
+
+    if result["status"] == "COMPLETED":
+
+        print(
+            "Invoice Number:",
+            result["invoice"].get("invoice_number")
+        )
+
+        print(
+            "Validation:",
+            result["validation"]["status"]
+        )
+
+        print(
+            "Three-way Matching:",
+            result["matching"]["status"]
+        )
+
+        print(
+            "Duplicate Detection:",
+            result["duplicate"]["status"]
+        )
+
+        print(
+            "Risk Score:",
+            result["risk"]["risk_score"]
+        )
+
+        print(
+            "Risk Level:",
+            result["risk"]["risk_level"]
+        )
+
+        print("Final Decision:", result["decision"])
+
+        print(
+            "Database Saved:",
+            result["persistence"]["saved"]
+        )
+
+        print("Invoice ID:", result["invoice_id"])
+
+        print(
+            "Persistence Message:",
+            result["persistence"]["message"]
+        )
+
+    else:
+
+        print("Failed Stage:", result.get("failed_stage"))
+        print("Error:", result.get("error"))
+
+    print(
+        "Processing Time:",
+        result["processing_time_ms"],
+        "ms"
+    )
+
+    print(
+        "Audit Records:",
+        len(result.get("audit_trail", []))
+    )
+
+    print("=" * 65)

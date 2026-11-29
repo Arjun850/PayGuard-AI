@@ -1,0 +1,25 @@
+.venv/
+.env
+.streamlit/secrets.toml
+__pycache__/
+*.py[cod]
+.DS_Store
+.pytest_cache/
+*.db
+*.sqlite3
+uploads/
+logs/
+# Additional security and temporary files
+.env.*
+!.env.example
+__MACOSX/
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3-wal
+*.sqlite3-shm
+*.zip
+backups/
+.coverage
+htmlcov/

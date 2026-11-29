@@ -1,0 +1,13 @@
+streamlit
+pandas
+numpy
+pymupdf
+pydantic
+python-dotenv
+google-genai
+rapidfuzz
+plotly
+reportlab
+pytest
+Pillow
+sqlalchemy

@@ -1,0 +1,507 @@
+
+import json
+from decimal import Decimal, InvalidOperation
+from collections import defaultdict
+
+from sqlalchemy import select, func
+
+from backend.database import get_db
+from backend.models import (
+    Vendor,
+    PurchaseOrder,
+    PurchaseOrderItem,
+    GoodsReceipt,
+    Invoice,
+    InvoiceItem,
+)
+
+
+def normalize(value):
+    return str(value or "").strip().upper()
+
+
+def to_decimal(value):
+    if value is None or isinstance(value, bool):
+        raise ValueError("Missing numeric value.")
+
+    value = str(value).replace(",", "")
+    value = value.replace("%", "").replace("₹", "").strip()
+
+    number = Decimal(value)
+
+    if not number.is_finite():
+        raise ValueError("Invalid numeric value.")
+
+    return number
+
+
+def to_paise(value):
+    amount = to_decimal(value) * 100
+
+    if amount != amount.to_integral_value():
+        raise ValueError("Invalid monetary precision.")
+
+    return int(amount)
+
+
+def match_invoice(invoice):
+    checks = []
+    matched_items = []
+
+    vendor_id = None
+    po_id = None
+
+    def add_check(name, status, message, evidence=None):
+        checks.append({
+            "check": name,
+            "status": status,
+            "message": message,
+            "evidence": evidence or {}
+        })
+
+    def build_result():
+        failed = sum(
+            c["status"] == "FAILED" for c in checks
+        )
+
+        warnings = sum(
+            c["status"] == "WARNING" for c in checks
+        )
+
+        passed = sum(
+            c["status"] == "PASSED" for c in checks
+        )
+
+        return {
+            "status": (
+                "FAILED" if failed else
+                "REVIEW" if warnings else
+                "MATCHED"
+            ),
+            "is_matched": bool(checks) and not failed and not warnings,
+            "vendor_id": vendor_id,
+            "po_id": po_id,
+            "passed_checks": passed,
+            "failed_checks": failed,
+            "warning_checks": warnings,
+            "checks": checks,
+            "matched_items": matched_items
+        }
+
+    with get_db() as db:
+
+        # 1. Vendor verification
+
+        gstin = normalize(invoice.get("vendor_gstin"))
+
+        vendor = None
+
+        if gstin:
+            vendor = db.scalar(
+                select(Vendor).where(
+                    func.upper(Vendor.gstin) == gstin
+                )
+            )
+
+        if vendor is None:
+            add_check(
+                "Vendor verification",
+                "WARNING",
+                "Vendor could not be verified.",
+                {"invoice_gstin": gstin}
+            )
+
+            return build_result()
+
+        vendor_id = vendor.id
+
+        add_check(
+            "Vendor verification",
+            "PASSED",
+            "Vendor found in registered vendor master.",
+            {"vendor_code": vendor.vendor_code}
+        )
+
+        if normalize(vendor.name) != normalize(
+            invoice.get("vendor_name")
+        ):
+            add_check(
+                "Vendor name verification",
+                "WARNING",
+                "Invoice vendor name differs from vendor master."
+            )
+
+        # 2. Vendor status
+
+        if vendor.status != "ACTIVE":
+            add_check(
+                "Vendor status",
+                "FAILED",
+                "Vendor is not active."
+            )
+        else:
+            add_check(
+                "Vendor status",
+                "PASSED",
+                "Vendor is active."
+            )
+
+        # 3. Bank account verification
+
+        bank_account = normalize(invoice.get("bank_account"))
+        ifsc = normalize(invoice.get("ifsc_code"))
+
+        if not bank_account or not ifsc:
+            add_check(
+                "Bank verification",
+                "WARNING",
+                "Bank account or IFSC is missing."
+            )
+
+        elif (
+            bank_account != normalize(vendor.bank_account)
+            or ifsc != normalize(vendor.ifsc)
+        ):
+            add_check(
+                "Bank verification",
+                "FAILED",
+                "Bank details differ from registered vendor records."
+            )
+
+        else:
+            add_check(
+                "Bank verification",
+                "PASSED",
+                "Bank details match vendor master."
+            )
+
+        # 4. Purchase order verification
+
+        po_number = normalize(invoice.get("po_number"))
+
+        if not po_number or po_number in {
+            "NOT PROVIDED", "N/A", "NONE", "NULL"
+        }:
+            add_check(
+                "Purchase order verification",
+                "WARNING",
+                "Purchase order number is missing."
+            )
+
+            return build_result()
+
+        po = db.scalar(
+            select(PurchaseOrder).where(
+                PurchaseOrder.po_number == po_number
+            )
+        )
+
+        if po is None:
+            add_check(
+                "Purchase order verification",
+                "WARNING",
+                "Purchase order not found.",
+                {"po_number": po_number}
+            )
+
+            return build_result()
+
+        po_id = po.id
+
+        add_check(
+            "Purchase order verification",
+            "PASSED",
+            "Purchase order found.",
+            {"po_number": po.po_number}
+        )
+
+        # 5. PO ownership
+
+        if po.vendor_id != vendor.id:
+            add_check(
+                "PO ownership",
+                "FAILED",
+                "Purchase order belongs to a different vendor."
+            )
+
+            return build_result()
+
+        add_check(
+            "PO ownership",
+            "PASSED",
+            "Purchase order belongs to the verified vendor."
+        )
+
+        # 6. PO status
+
+        if po.status != "OPEN":
+            add_check(
+                "PO status",
+                "FAILED",
+                "Purchase order is not open."
+            )
+        else:
+            add_check(
+                "PO status",
+                "PASSED",
+                "Purchase order is open."
+            )
+
+        # 7. Currency verification
+
+        if normalize(invoice.get("currency")) != normalize(po.currency):
+            add_check(
+                "Currency verification",
+                "FAILED",
+                "Invoice and purchase order currencies differ."
+            )
+        else:
+            add_check(
+                "Currency verification",
+                "PASSED",
+                "Invoice currency matches purchase order."
+            )
+
+        # 8. Retrieve purchase order items
+
+        po_items = db.scalars(
+            select(PurchaseOrderItem).where(
+                PurchaseOrderItem.po_id == po.id
+            )
+        ).all()
+
+        item_map = {
+            normalize(item.item_code): item
+            for item in po_items
+        }
+
+        requested_quantities = defaultdict(int)
+
+        invoice_items = invoice.get("items")
+
+        if not isinstance(invoice_items, list) or not invoice_items:
+            add_check(
+                "Line items",
+                "FAILED",
+                "Invoice contains no valid line items."
+            )
+
+            return build_result()
+
+        # 9. Line item matching
+
+        for index, item in enumerate(invoice_items, start=1):
+
+            if not isinstance(item, dict):
+                add_check(
+                    f"Item {index}",
+                    "FAILED",
+                    "Invalid line item structure."
+                )
+                continue
+
+            item_code = normalize(item.get("item_code"))
+
+            po_item = item_map.get(item_code)
+
+            if po_item is None:
+                add_check(
+                    f"Item {index} identification",
+                    "WARNING",
+                    "Invoice item not found in purchase order.",
+                    {"item_code": item_code}
+                )
+                continue
+
+            try:
+                quantity = to_decimal(item.get("quantity"))
+                unit_price = to_paise(item.get("unit_price"))
+                tax_rate = to_decimal(item.get("tax_rate"))
+
+                if quantity <= 0 or quantity != quantity.to_integral_value():
+                    raise ValueError("Invalid quantity.")
+
+                if unit_price < 0 or not 0 <= tax_rate <= 100:
+                    raise ValueError("Invalid price or tax rate.")
+
+                quantity = int(quantity)
+
+            except (ValueError, TypeError, InvalidOperation):
+                add_check(
+                    f"Item {index} numeric validation",
+                    "FAILED",
+                    "Invalid quantity, price or tax rate."
+                )
+                continue
+
+            requested_quantities[po_item.id] += quantity
+
+            add_check(
+                f"Item {index} identification",
+                "PASSED",
+                "Invoice item found in purchase order.",
+                {"item_code": item_code}
+            )
+
+            # Unit price comparison
+
+            if unit_price != po_item.unit_price:
+                add_check(
+                    f"Item {index} price",
+                    "FAILED",
+                    "Invoice unit price differs from PO price.",
+                    {
+                        "invoice_price": unit_price / 100,
+                        "po_price": po_item.unit_price / 100
+                    }
+                )
+            else:
+                add_check(
+                    f"Item {index} price",
+                    "PASSED",
+                    "Unit price matches purchase order."
+                )
+
+            # Tax rate comparison
+
+            if tax_rate * 100 != po_item.tax_rate_bps:
+                add_check(
+                    f"Item {index} tax rate",
+                    "FAILED",
+                    "Invoice tax rate differs from PO tax rate."
+                )
+            else:
+                add_check(
+                    f"Item {index} tax rate",
+                    "PASSED",
+                    "Tax rate matches purchase order."
+                )
+
+            matched_items.append({
+                "po_item_id": po_item.id,
+                "item_code": item_code,
+                "quantity": quantity,
+                "unit_price_paise": unit_price
+            })
+
+        # 10. Quantity and goods receipt matching
+
+        for po_item in po_items:
+
+            requested = requested_quantities.get(po_item.id, 0)
+
+            if requested == 0:
+                continue
+
+            received = db.scalar(
+                select(
+                    func.coalesce(
+                        func.sum(GoodsReceipt.received_quantity), 0
+                    )
+                ).where(
+                    GoodsReceipt.po_item_id == po_item.id
+                )
+            )
+
+            previously_billed = db.scalar(
+                select(
+                    func.coalesce(
+                        func.sum(InvoiceItem.quantity), 0
+                    )
+                )
+                .join(
+                    Invoice,
+                    Invoice.id == InvoiceItem.invoice_id
+                )
+                .where(
+                    InvoiceItem.po_item_id == po_item.id,
+                    Invoice.status.in_([
+                        "PAYMENT_READY",
+                        "APPROVED",
+                        "PAID"
+                    ])
+                )
+            )
+
+            remaining_ordered = max(
+                0, po_item.quantity - previously_billed
+            )
+
+            remaining_received = max(
+                0, received - previously_billed
+            )
+
+            evidence = {
+                "item_code": po_item.item_code,
+                "ordered_quantity": po_item.quantity,
+                "received_quantity": received,
+                "previously_billed": previously_billed,
+                "invoice_quantity": requested,
+                "remaining_ordered": remaining_ordered,
+                "remaining_received": remaining_received
+            }
+
+            if requested > remaining_ordered:
+                add_check(
+                    f"{po_item.item_code} ordered quantity",
+                    "FAILED",
+                    "Invoice exceeds remaining ordered quantity.",
+                    evidence
+                )
+            else:
+                add_check(
+                    f"{po_item.item_code} ordered quantity",
+                    "PASSED",
+                    "Invoice is within remaining ordered quantity.",
+                    evidence
+                )
+
+            if remaining_received == 0:
+                add_check(
+                    f"{po_item.item_code} goods receipt",
+                    "FAILED",
+                    "No unbilled received goods are available.",
+                    evidence
+                )
+
+            elif requested > remaining_received:
+
+                shortage = requested - remaining_received
+
+                add_check(
+                    f"{po_item.item_code} goods receipt",
+                    "WARNING",
+                    "Invoice quantity exceeds available received goods.",
+                    {
+                        **evidence,
+                        "shortage_quantity": shortage,
+                        "shortage_value_before_tax": (
+                            shortage * po_item.unit_price / 100
+                        )
+                    }
+                )
+
+            else:
+                add_check(
+                    f"{po_item.item_code} goods receipt",
+                    "PASSED",
+                    "Sufficient received goods are available.",
+                    evidence
+                )
+
+    return build_result()
+
+
+if __name__ == "__main__":
+    from backend.extraction import extract_invoice
+
+    invoice = extract_invoice(
+        "sample_invoices/01_genuine_invoice.pdf"
+    )
+
+    result = match_invoice(invoice)
+
+    print("PayGuard AI - Three-way Matching")
+    print("=" * 50)
+    print(json.dumps(result, indent=4))
+    print("=" * 50)

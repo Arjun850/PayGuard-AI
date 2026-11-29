@@ -1,0 +1,1786 @@
+import os
+import json
+import hashlib
+import tempfile
+
+from pathlib import Path
+from collections import Counter
+
+import streamlit as st
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+import pymupdf
+
+from dotenv import load_dotenv
+
+from backend.database import init_db
+from backend.pipeline import (
+    process_invoice,
+    get_processing_history
+)
+from backend.audit import get_audit_trail
+
+
+# --------------------------------------------------
+# CONFIGURATION
+# --------------------------------------------------
+
+load_dotenv()
+
+st.set_page_config(
+    page_title="PayGuard AI",
+    page_icon="🛡️",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
+
+init_db()
+
+MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "20"))
+
+DECISION_COLORS = {
+    "PAYMENT_READY": "#22C55E",
+    "MANUAL_REVIEW": "#EAB308",
+    "ON_HOLD": "#F97316",
+    "BLOCKED": "#EF4444",
+    "UNKNOWN": "#94A3B8"
+}
+
+
+# --------------------------------------------------
+# CUSTOM STYLING
+# --------------------------------------------------
+
+st.markdown("""
+<style>
+
+.stApp {
+    background-color: #0B1120;
+    color: #F1F5F9;
+}
+
+[data-testid="stSidebar"] {
+    background-color: #111827;
+    border-right: 1px solid #263449;
+}
+
+[data-testid="stMetric"] {
+    background-color: #172235;
+    border: 1px solid #263449;
+    padding: 18px;
+    border-radius: 14px;
+    min-height: 110px;
+}
+
+[data-testid="stMetricValue"] {
+    color: #F8FAFC;
+    font-size: 1.65rem;
+}
+
+[data-testid="stMetricValue"] > div {
+    white-space: normal !important;
+    overflow-wrap: anywhere;
+}
+
+[data-testid="stMetricLabel"] {
+    color: #94A3B8;
+}
+
+.stButton > button {
+    background-color: #2563EB;
+    color: white;
+    border: none;
+    border-radius: 8px;
+    font-weight: 600;
+    min-height: 46px;
+}
+
+.stButton > button:hover {
+    background-color: #1D4ED8;
+    color: white;
+}
+
+[data-testid="stFileUploader"] {
+    background-color: #172235;
+    padding: 16px;
+    border: 1px solid #263449;
+    border-radius: 12px;
+}
+
+[data-testid="stExpander"] {
+    border: 1px solid #263449;
+    border-radius: 10px;
+}
+
+[data-testid="stDataFrame"] {
+    border-radius: 10px;
+}
+
+h1, h2, h3 {
+    color: #F1F5F9;
+}
+
+.block-container {
+    padding-top: 2rem;
+    padding-bottom: 3rem;
+    max-width: 1600px;
+}
+
+</style>
+""", unsafe_allow_html=True)
+
+
+# --------------------------------------------------
+# HELPER FUNCTIONS
+# --------------------------------------------------
+
+def format_money(value, currency="INR"):
+
+    try:
+        currency = currency or "INR"
+
+        prefix = (
+            "₹" if currency == "INR"
+            else currency + " "
+        )
+
+        return f"{prefix}{float(value):,.2f}"
+
+    except (ValueError, TypeError):
+        return "Not available"
+
+
+def show_decision(decision):
+
+    if decision == "PAYMENT_READY":
+
+        st.success(
+            "PAYMENT READY — Eligible for standard approval"
+        )
+
+    elif decision == "BLOCKED":
+
+        st.error(
+            "PAYMENT BLOCKED — Critical financial risk"
+        )
+
+    elif decision == "ON_HOLD":
+
+        st.warning(
+            "PAYMENT ON HOLD — Investigation required"
+        )
+
+    elif decision == "MANUAL_REVIEW":
+
+        st.warning(
+            "MANUAL REVIEW — Human verification required"
+        )
+
+    else:
+
+        st.warning(
+            "UNKNOWN DECISION — Do not proceed with payment"
+        )
+
+
+def risk_gauge(score):
+
+    score = max(0, min(100, score or 0))
+
+    figure = go.Figure(
+        go.Indicator(
+            mode="gauge+number",
+            value=score,
+            number={"suffix": "/100"},
+            title={"text": "Financial Risk Score"},
+            gauge={
+                "axis": {"range": [0, 100]},
+                "bar": {"color": "#38BDF8"},
+                "bgcolor": "#172235",
+                "steps": [
+                    {
+                        "range": [0, 20],
+                        "color": "#166534"
+                    },
+                    {
+                        "range": [20, 50],
+                        "color": "#854D0E"
+                    },
+                    {
+                        "range": [50, 80],
+                        "color": "#9A3412"
+                    },
+                    {
+                        "range": [80, 100],
+                        "color": "#991B1B"
+                    }
+                ]
+            }
+        )
+    )
+
+    figure.update_layout(
+        height=300,
+        paper_bgcolor="rgba(0,0,0,0)",
+        font={"color": "#F1F5F9"},
+        margin=dict(l=35, r=35, t=70, b=20)
+    )
+
+    return figure
+
+
+def get_history_rows(history):
+
+    rows = []
+
+    for record in history:
+
+        result = record.get("result") or {}
+        invoice = result.get("invoice") or {}
+        risk = result.get("risk") or {}
+
+        rows.append({
+            "Run ID": record["run_id"],
+            "Filename": record["filename"],
+            "Invoice Number": (
+                invoice.get("invoice_number") or "N/A"
+            ),
+            "Vendor": (
+                invoice.get("vendor_name") or "N/A"
+            ),
+            "Amount": invoice.get("total_amount"),
+            "Currency": invoice.get("currency") or "INR",
+            "Risk Score": risk.get("risk_score"),
+            "Decision": result.get("decision", "UNKNOWN"),
+            "Status": record["status"],
+            "Processing Time (ms)": record.get(
+                "processing_time_ms"
+            ),
+            "Date": record.get("started_at")
+        })
+
+    return pd.DataFrame(rows)
+
+
+def render_audit_trail(trail):
+
+    if not trail:
+        st.info("No audit records available.")
+        return
+
+    for event in trail:
+
+        status = event.get("status", "UNKNOWN")
+
+        if status in [
+            "SUCCESS",
+            "PASSED",
+            "MATCHED",
+            "CLEAR",
+            "PAYMENT_READY"
+        ]:
+            icon = "✅"
+
+        elif status in [
+            "FAILED",
+            "BLOCKED",
+            "DUPLICATE"
+        ]:
+            icon = "🔴"
+
+        else:
+            icon = "🟡"
+
+        with st.expander(
+            f"{icon} {event['stage']} — {status}"
+        ):
+
+            st.write(event["message"])
+
+            st.caption(
+                f"Action: {event['action']}"
+            )
+
+            st.caption(
+                f"Timestamp (UTC): {event['created_at']}"
+            )
+
+            if event.get("evidence"):
+                st.json(event["evidence"])
+
+
+def download_report(result):
+
+    invoice = result.get("invoice") or {}
+
+    invoice_number = (
+        invoice.get("invoice_number") or "report"
+    )
+
+    safe_number = "".join(
+        character if character.isalnum()
+        or character in "-_"
+        else "_"
+        for character in str(invoice_number)
+    )
+
+    st.download_button(
+        label="Download Verification Report (JSON)",
+        data=json.dumps(
+            result,
+            indent=4,
+            default=str
+        ),
+        file_name=f"PayGuard_{safe_number}.json",
+        mime="application/json",
+        width="stretch"
+    )
+
+
+# --------------------------------------------------
+# VERIFICATION REPORT
+# --------------------------------------------------
+
+def render_result(result):
+
+    st.divider()
+
+    st.subheader("Invoice Verification Report")
+
+    if result.get("status") == "FAILED":
+
+        st.error("Invoice processing failed.")
+
+        show_decision(
+            result.get("decision", "ON_HOLD")
+        )
+
+        st.write(
+            "Failed stage:",
+            result.get("failed_stage")
+        )
+
+        st.write(
+            "Error:",
+            result.get("error")
+        )
+
+        st.info(
+            "Resolve the processing error before "
+            "attempting another verification."
+        )
+
+        render_audit_trail(
+            result.get("audit_trail", [])
+        )
+
+        download_report(result)
+
+        return
+
+    invoice = result.get("invoice") or {}
+    validation = result.get("validation") or {}
+    matching = result.get("matching") or {}
+    duplicate = result.get("duplicate") or {}
+    risk = result.get("risk") or {}
+    resolution = result.get("resolution") or {}
+    persistence = result.get("persistence") or {}
+
+    decision = result.get("decision", "UNKNOWN")
+
+    registration_failure = (
+        decision == "ON_HOLD"
+        and risk.get("decision") == "PAYMENT_READY"
+        and not persistence.get("saved")
+    )
+
+    show_decision(decision)
+
+    st.caption(
+        "Payment recommendation only. "
+        "Authorized human approval is required."
+    )
+
+    st.markdown("**Invoice Number**")
+
+    st.code(
+        str(invoice.get("invoice_number") or "N/A"),
+        language=None
+    )
+
+    st.caption(
+        f"Vendor: {invoice.get('vendor_name') or 'N/A'}"
+    )
+
+    col1, col2, col3, col4 = st.columns(4)
+
+    col1.metric(
+        "Invoice Amount",
+        format_money(
+            invoice.get("total_amount"),
+            invoice.get("currency", "INR")
+        )
+    )
+
+    col2.metric(
+        "Risk Score",
+        f"{risk.get('risk_score', 0)}/100"
+    )
+
+    col3.metric(
+        "Risk Level",
+        risk.get("risk_level", "N/A")
+    )
+
+    col4.metric(
+        "Processing Time",
+        f"{result.get('processing_time_ms', 0) / 1000:.2f}s"
+    )
+
+    if registration_failure:
+
+        st.warning(
+            "Financial checks passed, but database "
+            "registration failed. Payment remains on hold."
+        )
+
+    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
+        "Risk Assessment",
+        "Invoice Details",
+        "Financial Checks",
+        "AI Recommendations",
+        "Audit Trail",
+        "Raw Report"
+    ])
+
+    # --------------------------------------------------
+    # RISK ASSESSMENT
+    # --------------------------------------------------
+
+    with tab1:
+
+        left, right = st.columns(2)
+
+        with left:
+
+            st.plotly_chart(
+                risk_gauge(risk.get("risk_score", 0)),
+                width="stretch"
+            )
+
+        with right:
+
+            st.subheader("Detected Risk Factors")
+
+            factors = risk.get("risk_factors", [])
+
+            if not factors:
+
+                st.success(
+                    "No financial risk factors detected."
+                )
+
+            for factor in factors:
+
+                st.warning(
+                    f"+{factor['points']} points — "
+                    f"{factor['reason']}"
+                )
+
+            st.caption(
+                "Risk score is rule-based, "
+                "not a fraud probability."
+            )
+
+        st.divider()
+
+        st.subheader("Payment Decision Summary")
+
+        left, right = st.columns(2)
+
+        with left:
+
+            st.markdown("**Financial Risk Recommendation**")
+
+            st.write(
+                risk.get("decision", "N/A")
+            )
+
+        with right:
+
+            st.markdown("**Final Payment Decision**")
+
+            st.write(decision)
+
+        st.subheader("Database Registration")
+
+        if persistence.get("saved"):
+
+            st.success(
+                "Invoice registered successfully."
+            )
+
+            st.caption(
+                f"Database Invoice ID: "
+                f"{result.get('invoice_id')}"
+            )
+
+        elif registration_failure:
+
+            st.error(
+                persistence.get(
+                    "message",
+                    "Invoice registration failed."
+                )
+            )
+
+        else:
+
+            st.info(
+                persistence.get(
+                    "message",
+                    "Invoice was not registered."
+                )
+            )
+
+    # --------------------------------------------------
+    # INVOICE DETAILS
+    # --------------------------------------------------
+
+    with tab2:
+
+        left, right = st.columns(2)
+
+        with left:
+
+            st.subheader("Vendor Information")
+
+            st.write(
+                "Vendor:",
+                invoice.get("vendor_name") or "N/A"
+            )
+
+            st.write(
+                "GSTIN:",
+                invoice.get("vendor_gstin") or "N/A"
+            )
+
+            st.write(
+                "Email:",
+                invoice.get("vendor_email") or "N/A"
+            )
+
+        with right:
+
+            st.subheader("Invoice Information")
+
+            st.write(
+                "Invoice Number:",
+                invoice.get("invoice_number") or "N/A"
+            )
+
+            st.write(
+                "Invoice Date:",
+                invoice.get("invoice_date") or "N/A"
+            )
+
+            st.write(
+                "Purchase Order:",
+                invoice.get("po_number") or "N/A"
+            )
+
+            st.write(
+                "Payment Terms:",
+                invoice.get("payment_terms") or "N/A"
+            )
+
+        st.subheader("Invoice Line Items")
+
+        items = invoice.get("items", [])
+
+        if items:
+
+            st.dataframe(
+                pd.DataFrame(items),
+                width="stretch",
+                hide_index=True
+            )
+
+        else:
+
+            st.info("No invoice line items available.")
+
+        a, b, c = st.columns(3)
+
+        currency = invoice.get("currency", "INR")
+
+        a.metric(
+            "Subtotal",
+            format_money(
+                invoice.get("subtotal"),
+                currency
+            )
+        )
+
+        b.metric(
+            "Tax",
+            format_money(
+                invoice.get("tax_amount"),
+                currency
+            )
+        )
+
+        c.metric(
+            "Total",
+            format_money(
+                invoice.get("total_amount"),
+                currency
+            )
+        )
+
+    # --------------------------------------------------
+    # FINANCIAL VERIFICATION
+    # --------------------------------------------------
+
+    with tab3:
+
+        a, b, c = st.columns(3)
+
+        a.metric(
+            "Validation",
+            validation.get("status", "N/A")
+        )
+
+        b.metric(
+            "Three-way Matching",
+            matching.get("status", "N/A")
+        )
+
+        c.metric(
+            "Duplicate Detection",
+            duplicate.get("status", "N/A")
+        )
+
+        st.subheader("Financial Validation")
+
+        for error in validation.get("errors", []):
+            st.error(error)
+
+        for warning in validation.get("warnings", []):
+            st.warning(warning)
+
+        if validation.get("status") == "PASSED":
+
+            st.success(
+                "All financial calculations passed."
+            )
+
+        st.divider()
+
+        st.subheader("Three-way Matching Checks")
+
+        a, b, c = st.columns(3)
+
+        a.metric(
+            "Passed Checks",
+            matching.get("passed_checks", 0)
+        )
+
+        b.metric(
+            "Failed Checks",
+            matching.get("failed_checks", 0)
+        )
+
+        c.metric(
+            "Warnings",
+            matching.get("warning_checks", 0)
+        )
+
+        for check in matching.get("checks", []):
+
+            message = (
+                f"{check['check']}: "
+                f"{check['message']}"
+            )
+
+            if check["status"] == "PASSED":
+
+                st.success(message)
+
+            elif check["status"] == "FAILED":
+
+                st.error(message)
+
+            else:
+
+                st.warning(message)
+
+        st.divider()
+
+        st.subheader("Duplicate Verification")
+
+        if duplicate.get("status") == "CLEAR":
+
+            st.success(
+                "No duplicate invoice detected."
+            )
+
+        else:
+
+            for match in duplicate.get("matches", []):
+
+                if match.get("severity") == "HIGH":
+
+                    st.error(match.get("message"))
+
+                else:
+
+                    st.warning(match.get("message"))
+
+    # --------------------------------------------------
+    # AI EXCEPTION RESOLUTION
+    # --------------------------------------------------
+
+    with tab4:
+
+        st.subheader("Intelligent Exception Resolution")
+
+        display_resolution = resolution.copy()
+
+        # Safely handle older reports created before
+        # the backend consistency fix.
+
+        if (
+            registration_failure
+            and resolution.get("payment_decision") != "ON_HOLD"
+        ):
+
+            display_resolution = {
+                "generated_by": "RULE_ENGINE",
+                "requires_review": True,
+                "summary": (
+                    "Financial checks passed, but invoice "
+                    "registration failed."
+                ),
+                "root_cause": persistence.get(
+                    "message",
+                    "Database registration failure."
+                ),
+                "recommended_action": (
+                    "Do not release payment until "
+                    "invoice registration is confirmed."
+                ),
+                "resolution_steps": [
+                    "Investigate the registration failure.",
+                    "Check for existing invoice records.",
+                    "Resolve the database issue.",
+                    "Repeat verification before approval."
+                ],
+                "responsible_team": (
+                    "Accounts Payable / IT Support"
+                ),
+                "priority": "HIGH",
+                "payment_decision": "ON_HOLD"
+            }
+
+            st.caption(
+                "Safety-adjusted display for a legacy report. "
+                "The original stored report remains unchanged."
+            )
+
+        st.caption(
+            f"Generated by: "
+            f"{display_resolution.get('generated_by', 'N/A')}"
+        )
+
+        a, b = st.columns(2)
+
+        a.metric(
+            "Resolution Priority",
+            display_resolution.get("priority", "N/A")
+        )
+
+        b.metric(
+            "Human Review",
+            "Required"
+            if display_resolution.get("requires_review")
+            else "Standard approval"
+        )
+
+        st.markdown("**Executive Summary**")
+
+        st.write(
+            display_resolution.get("summary") or "N/A"
+        )
+
+        st.markdown("**Root Cause**")
+
+        st.write(
+            display_resolution.get("root_cause") or "N/A"
+        )
+
+        st.markdown("**Recommended Action**")
+
+        recommendation = display_resolution.get(
+            "recommended_action",
+            "Human verification required."
+        )
+
+        if decision == "PAYMENT_READY":
+
+            st.success(recommendation)
+
+        else:
+
+            st.warning(recommendation)
+
+        st.markdown("**Resolution Steps**")
+
+        steps = display_resolution.get(
+            "resolution_steps", []
+        )
+
+        if steps:
+
+            for index, step in enumerate(
+                steps,
+                start=1
+            ):
+
+                st.write(f"{index}. {step}")
+
+        else:
+
+            st.info(
+                "No additional exception resolution "
+                "steps recorded."
+            )
+
+        st.markdown("**Responsible Department**")
+
+        st.write(
+            display_resolution.get(
+                "responsible_team",
+                "Accounts Payable"
+            )
+        )
+
+        st.caption(
+            "Recommendations require authorized "
+            "human financial verification."
+        )
+
+    # --------------------------------------------------
+    # AUDIT TRAIL
+    # --------------------------------------------------
+
+    with tab5:
+
+        trail = result.get("audit_trail", [])
+
+        st.metric(
+            "Audit Events",
+            len(trail)
+        )
+
+        render_audit_trail(trail)
+
+    # --------------------------------------------------
+    # RAW REPORT
+    # --------------------------------------------------
+
+    with tab6:
+
+        st.json(result)
+
+    download_report(result)
+
+
+# --------------------------------------------------
+# SIDEBAR NAVIGATION
+# --------------------------------------------------
+
+with st.sidebar:
+
+    st.title("🛡️ PayGuard AI")
+
+    st.caption(
+        "Intelligent Accounts Payable Protection"
+    )
+
+    st.divider()
+
+    page = st.radio(
+        "WORKSPACE",
+        [
+            "Overview",
+            "Process Invoice",
+            "Invoice History",
+            "Audit Logs",
+            "About System"
+        ]
+    )
+
+    st.divider()
+
+    st.success("● Application Online")
+
+    st.caption("AI Engine: Google Gemini")
+    st.caption("Database: SQLite")
+    st.caption("Version: 1.0.0")
+
+    st.divider()
+
+    st.caption(
+        "Financial Intelligence • Risk Prevention"
+    )
+
+    st.caption(
+        "Educational prototype"
+    )
+
+
+# --------------------------------------------------
+# PAGE 1: OVERVIEW
+# --------------------------------------------------
+
+if page == "Overview":
+
+    st.title("Financial Intelligence Dashboard")
+
+    st.caption(
+        "Monitor invoice verification, financial risk "
+        "and payment recommendations."
+    )
+
+    history = get_processing_history(limit=10000)
+
+    completed = [
+        record for record in history
+        if record["status"] == "COMPLETED"
+    ]
+
+    results = [
+        record["result"]
+        for record in completed
+        if record.get("result")
+    ]
+
+    decisions = Counter(
+        result.get("decision", "UNKNOWN")
+        for result in results
+    )
+
+    scores = [
+        result["risk"]["risk_score"]
+        for result in results
+        if result.get("risk")
+    ]
+
+    average_risk = (
+        sum(scores) / len(scores)
+        if scores else 0
+    )
+
+    col1, col2, col3, col4 = st.columns(4)
+
+    col1.metric(
+        "Processed Submissions",
+        len(completed)
+    )
+
+    col2.metric(
+        "Payment Ready",
+        decisions.get("PAYMENT_READY", 0)
+    )
+
+    col3.metric(
+        "Blocked",
+        decisions.get("BLOCKED", 0)
+    )
+
+    col4.metric(
+        "Average Risk Score",
+        f"{average_risk:.1f}/100"
+    )
+
+    a, b, c = st.columns(3)
+
+    a.metric(
+        "Manual Review",
+        decisions.get("MANUAL_REVIEW", 0)
+    )
+
+    b.metric(
+        "On Hold",
+        decisions.get("ON_HOLD", 0)
+    )
+
+    c.metric(
+        "Processing Failures",
+        sum(
+            record["status"] == "FAILED"
+            for record in history
+        )
+    )
+
+    st.caption(
+        "Metrics reflect up to the latest 10,000 "
+        "processing runs, including repeated submissions."
+    )
+
+    st.divider()
+
+    left, right = st.columns(2)
+
+    with left:
+
+        st.subheader(
+            "Payment Decision Distribution"
+        )
+
+        if decisions:
+
+            figure = px.pie(
+                names=list(decisions.keys()),
+                values=list(decisions.values()),
+                hole=0.65,
+                color=list(decisions.keys()),
+                color_discrete_map=DECISION_COLORS
+            )
+
+            figure.update_layout(
+                template="plotly_dark",
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+                height=350,
+                legend=dict(orientation="h")
+            )
+
+            st.plotly_chart(
+                figure,
+                width="stretch"
+            )
+
+        else:
+
+            st.info("No processed invoices yet.")
+
+    with right:
+
+        st.subheader("Financial Risk Analysis")
+
+        if results:
+
+            chart_data = pd.DataFrame([
+                {
+                    "Invoice": (
+                        str(
+                            result.get(
+                                "invoice", {}
+                            ).get("invoice_number")
+                            or "N/A"
+                        )
+                        + " · "
+                        + result["run_id"][:6]
+                    ),
+                    "Risk Score": result.get(
+                        "risk", {}
+                    ).get("risk_score", 0),
+                    "Decision": result.get(
+                        "decision", "UNKNOWN"
+                    )
+                }
+                for result in results[:15]
+            ])
+
+            figure = px.bar(
+                chart_data,
+                x="Invoice",
+                y="Risk Score",
+                color="Decision",
+                color_discrete_map=DECISION_COLORS,
+                range_y=[0, 100]
+            )
+
+            figure.update_layout(
+                template="plotly_dark",
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+                height=350,
+                showlegend=False
+            )
+
+            st.plotly_chart(
+                figure,
+                width="stretch"
+            )
+
+        else:
+
+            st.info(
+                "No risk assessment data available."
+            )
+
+    st.divider()
+
+    st.subheader("Recent Invoice Activity")
+
+    dataframe = get_history_rows(history)
+
+    if not dataframe.empty:
+
+        st.dataframe(
+            dataframe[[
+                "Filename",
+                "Invoice Number",
+                "Vendor",
+                "Risk Score",
+                "Decision",
+                "Status"
+            ]].head(10),
+            width="stretch",
+            hide_index=True
+        )
+
+    else:
+
+        st.info(
+            "Upload an invoice to get started."
+        )
+
+
+# --------------------------------------------------
+# PAGE 2: PROCESS INVOICE
+# --------------------------------------------------
+
+elif page == "Process Invoice":
+
+    st.title("Intelligent Invoice Processing")
+
+    st.caption(
+        "Upload an invoice PDF for automated financial "
+        "verification and AI-powered risk assessment."
+    )
+
+    uploaded_file = st.file_uploader(
+        "Upload Invoice PDF",
+        type=["pdf"],
+        accept_multiple_files=False,
+        help=f"Maximum file size: {MAX_UPLOAD_MB} MB"
+    )
+
+    if uploaded_file is None:
+
+        st.session_state.pop("latest_result", None)
+        st.session_state.pop("current_upload_id", None)
+
+        st.info(
+            "Upload an invoice PDF to begin verification."
+        )
+
+    else:
+
+        file_data = uploaded_file.getvalue()
+
+        upload_id = (
+            uploaded_file.name
+            + ":"
+            + hashlib.sha256(file_data).hexdigest()
+        )
+
+        # Clear stale results when a new file is uploaded.
+
+        if (
+            st.session_state.get("current_upload_id")
+            != upload_id
+        ):
+
+            st.session_state.pop(
+                "latest_result", None
+            )
+
+            st.session_state["current_upload_id"] = upload_id
+
+        if len(file_data) > MAX_UPLOAD_MB * 1024 * 1024:
+
+            st.error(
+                f"File exceeds the "
+                f"{MAX_UPLOAD_MB} MB upload limit."
+            )
+
+            st.stop()
+
+        if not file_data:
+
+            st.error("The uploaded PDF is empty.")
+
+            st.stop()
+
+        left, right = st.columns([1, 1])
+
+        with left:
+
+            st.subheader("Document Preview")
+
+            try:
+
+                with pymupdf.open(
+                    stream=file_data,
+                    filetype="pdf"
+                ) as document:
+
+                    if document.needs_pass:
+
+                        st.error(
+                            "Password-protected PDFs "
+                            "are not supported."
+                        )
+
+                        st.stop()
+
+                    total_pages = len(document)
+
+                    if total_pages == 0:
+
+                        st.error(
+                            "The PDF contains no pages."
+                        )
+
+                        st.stop()
+
+                    st.caption(
+                        f"Total pages: {total_pages}"
+                    )
+
+                    selected_page = 1
+
+                    if total_pages > 1:
+
+                        selected_page = st.number_input(
+                            "Preview page",
+                            min_value=1,
+                            max_value=total_pages,
+                            value=1,
+                            step=1,
+                            key=f"preview_{upload_id}"
+                        )
+
+                    pdf_page = document[
+                        int(selected_page) - 1
+                    ]
+
+                    pixmap = pdf_page.get_pixmap(
+                        matrix=pymupdf.Matrix(1.3, 1.3)
+                    )
+
+                    st.image(
+                        pixmap.tobytes("png"),
+                        width="stretch"
+                    )
+
+            except Exception:
+
+                st.error(
+                    "Unable to read the PDF. "
+                    "Please upload a valid document."
+                )
+
+                st.stop()
+
+        with right:
+
+            st.subheader("Document Information")
+
+            st.write(
+                "Filename:",
+                uploaded_file.name
+            )
+
+            st.write(
+                "File size:",
+                f"{len(file_data) / 1024:.2f} KB"
+            )
+
+            st.markdown("**Verification Workflow**")
+
+            stages = [
+                "AI Invoice Extraction",
+                "Financial Validation",
+                "Three-way Matching",
+                "Duplicate Detection",
+                "Financial Risk Assessment",
+                "AI Exception Resolution",
+                "Database Registration",
+                "Audit Trail Generation"
+            ]
+
+            for index, stage in enumerate(
+                stages,
+                start=1
+            ):
+
+                st.write(f"{index}. {stage}")
+
+            st.divider()
+
+            st.caption(
+                "Invoice text is processed using "
+                "Google Gemini. Use authorized demo data."
+            )
+
+            if st.button(
+                "Analyze Invoice",
+                type="primary",
+                width="stretch"
+            ):
+
+                st.session_state.pop(
+                    "latest_result", None
+                )
+
+                try:
+
+                    with st.status(
+                        "PayGuard AI is analyzing your invoice...",
+                        expanded=True
+                    ) as status:
+
+                        st.write(
+                            "Preparing uploaded document..."
+                        )
+
+                        with tempfile.TemporaryDirectory() as folder:
+
+                            safe_name = Path(
+                                uploaded_file.name
+                            ).name
+
+                            file_path = (
+                                Path(folder) / safe_name
+                            )
+
+                            file_path.write_bytes(file_data)
+
+                            st.write(
+                                "Running AI extraction and "
+                                "financial verification..."
+                            )
+
+                            result = process_invoice(
+                                file_path
+                            )
+
+                            st.session_state[
+                                "latest_result"
+                            ] = result
+
+                        if result.get("status") == "COMPLETED":
+
+                            status.update(
+                                label="Invoice analysis completed",
+                                state="complete",
+                                expanded=False
+                            )
+
+                        else:
+
+                            status.update(
+                                label="Invoice processing failed",
+                                state="error",
+                                expanded=True
+                            )
+
+                except Exception as error:
+
+                    st.error(
+                        f"Processing error: {error}"
+                    )
+
+        if "latest_result" in st.session_state:
+
+            st.caption(
+                "Analysis result for the current document"
+            )
+
+            render_result(
+                st.session_state["latest_result"]
+            )
+
+
+# --------------------------------------------------
+# PAGE 3: INVOICE HISTORY
+# --------------------------------------------------
+
+elif page == "Invoice History":
+
+    st.title("Invoice Processing History")
+
+    st.caption(
+        "Search and review previously processed invoices."
+    )
+
+    history = get_processing_history(limit=10000)
+
+    dataframe = get_history_rows(history)
+
+    if dataframe.empty:
+
+        st.info("No processing history available.")
+
+    else:
+
+        left, middle, right = st.columns([2, 1, 1])
+
+        with left:
+
+            search = st.text_input(
+                "Search invoice, filename or vendor"
+            )
+
+        with middle:
+
+            decision_filter = st.selectbox(
+                "Filter by decision",
+                [
+                    "All",
+                    "PAYMENT_READY",
+                    "MANUAL_REVIEW",
+                    "ON_HOLD",
+                    "BLOCKED",
+                    "UNKNOWN"
+                ]
+            )
+
+        with right:
+
+            status_filter = st.selectbox(
+                "Filter by status",
+                [
+                    "All",
+                    "COMPLETED",
+                    "FAILED",
+                    "PROCESSING"
+                ]
+            )
+
+        filtered = dataframe.copy()
+
+        if search:
+
+            mask = (
+                filtered["Invoice Number"]
+                .astype(str)
+                .str.contains(
+                    search,
+                    case=False,
+                    regex=False
+                )
+                |
+                filtered["Filename"]
+                .astype(str)
+                .str.contains(
+                    search,
+                    case=False,
+                    regex=False
+                )
+                |
+                filtered["Vendor"]
+                .astype(str)
+                .str.contains(
+                    search,
+                    case=False,
+                    regex=False
+                )
+            )
+
+            filtered = filtered[mask]
+
+        if decision_filter != "All":
+
+            filtered = filtered[
+                filtered["Decision"] == decision_filter
+            ]
+
+        if status_filter != "All":
+
+            filtered = filtered[
+                filtered["Status"] == status_filter
+            ]
+
+        st.caption(
+            f"Showing {len(filtered)} "
+            f"of {len(dataframe)} processing runs"
+        )
+
+        if filtered.empty:
+
+            st.info(
+                "No records match the selected filters."
+            )
+
+        else:
+
+            st.dataframe(
+                filtered.drop(columns=["Run ID"]),
+                width="stretch",
+                hide_index=True
+            )
+
+            # Protect spreadsheet exports from
+            # formula-like values in untrusted text.
+
+            export_data = filtered.copy()
+
+            for column in export_data.select_dtypes(
+                include=["object", "string"]
+            ).columns:
+
+                export_data[column] = export_data[column].map(
+                    lambda value: (
+                        "'" + value
+                        if isinstance(value, str)
+                        and value.lstrip().startswith(
+                            ("=", "+", "-", "@")
+                        )
+                        else value
+                    )
+                )
+
+            st.download_button(
+                "Export History (CSV)",
+                data=export_data.to_csv(index=False),
+                file_name="payguard_invoice_history.csv",
+                mime="text/csv"
+            )
+
+            st.divider()
+
+            selected_run = st.selectbox(
+                "Open detailed verification report",
+                options=filtered["Run ID"].tolist(),
+                format_func=lambda run_id: (
+                    filtered.loc[
+                        filtered["Run ID"] == run_id,
+                        "Filename"
+                    ].iloc[0]
+                    + " — "
+                    + run_id[:8]
+                )
+            )
+
+            selected_record = next(
+                record for record in history
+                if record["run_id"] == selected_run
+            )
+
+            if selected_record.get("result"):
+
+                render_result(
+                    selected_record["result"]
+                )
+
+            else:
+
+                st.info(
+                    "No completed report for this run."
+                )
+
+
+# --------------------------------------------------
+# PAGE 4: AUDIT LOGS
+# --------------------------------------------------
+
+elif page == "Audit Logs":
+
+    st.title("Financial Audit Trail")
+
+    st.caption(
+        "Review the chronological record of invoice "
+        "processing and financial verification."
+    )
+
+    history = get_processing_history(limit=10000)
+
+    if not history:
+
+        st.info("No audit logs available.")
+
+    else:
+
+        run_options = {
+            record["run_id"]: (
+                record["filename"]
+                + " — "
+                + record["run_id"][:8]
+            )
+            for record in history
+        }
+
+        selected_run = st.selectbox(
+            "Select Processing Run",
+            options=list(run_options.keys()),
+            format_func=lambda value: run_options[value]
+        )
+
+        trail = get_audit_trail(selected_run)
+
+        selected_record = next(
+            record for record in history
+            if record["run_id"] == selected_run
+        )
+
+        selected_result = (
+            selected_record.get("result") or {}
+        )
+
+        a, b, c = st.columns(3)
+
+        a.metric(
+            "Total Audit Events",
+            len(trail)
+        )
+
+        b.metric(
+            "Processing Status",
+            selected_record.get("status", "N/A")
+        )
+
+        c.metric(
+            "Final Decision",
+            selected_result.get("decision", "N/A")
+        )
+
+        st.caption(
+            f"Processing Run ID: {selected_run}"
+        )
+
+        render_audit_trail(trail)
+
+        st.download_button(
+            "Download Audit Trail",
+            data=json.dumps(
+                trail,
+                indent=4,
+                default=str
+            ),
+            file_name=f"audit_{selected_run}.json",
+            mime="application/json"
+        )
+
+
+# --------------------------------------------------
+# PAGE 5: ABOUT SYSTEM
+# --------------------------------------------------
+
+elif page == "About System":
+
+    st.title("About PayGuard AI")
+
+    st.caption(
+        "AI-assisted financial verification "
+        "and accounts payable protection."
+    )
+
+    st.markdown("""
+    ### Intelligent Accounts Payable Protection
+
+    PayGuard AI is an AI-assisted financial verification
+    system designed to identify invoice irregularities
+    and support safer payment decisions.
+
+    ### Core Capabilities
+
+    - Gemini-powered invoice extraction
+    - Financial calculation validation
+    - Purchase order and goods receipt matching
+    - Duplicate invoice detection
+    - Vendor bank account verification
+    - Rule-based financial risk scoring
+    - AI-generated exception resolution
+    - Persistent processing history
+    - Database audit trail
+
+    ### Technology Stack
+
+    - Python
+    - Streamlit
+    - Google Gemini AI
+    - SQLAlchemy
+    - SQLite
+    - PyMuPDF
+    - Plotly
+    - Pandas
+    - Pytest
+    """)
+
+    st.divider()
+
+    st.subheader("System Architecture")
+
+    st.code("""
+Invoice PDF
+    |
+    v
+Gemini AI Extraction
+    |
+    v
+Financial Validation
+    |
+    v
+Three-way Matching
+    |
+    v
+Duplicate Detection
+    |
+    v
+Risk Assessment
+    |
+    v
+Exception Resolution
+    |
+    v
+Database Registration
+    |
+    v
+Final Payment Recommendation
+    |
+    v
+Verification Report & Audit Trail
+    """, language=None)
+
+    st.divider()
+
+    st.subheader("Responsible AI")
+
+    st.markdown("""
+    PayGuard AI provides financial decision support.
+
+    - It does not execute payments.
+    - It does not replace authorized financial approval.
+    - Risk scores are rule-based indicators.
+    - AI recommendations require human verification.
+    - Invoice text is processed using Google Gemini.
+    - Scanned image-only invoices may require OCR,
+      which is not currently implemented.
+
+    This application is an educational prototype.
+    """)
+
+    st.info(
+        "AI-powered financial intelligence with "
+        "human-in-the-loop verification."
+    )
+
+
+# --------------------------------------------------
+# FOOTER
+# --------------------------------------------------
+
+st.divider()
+
+st.caption(
+    "PayGuard AI © 2026 | Intelligent Financial "
+    "Verification & Risk Management"
+)
