@@ -95,7 +95,15 @@ def update_processing_run(run_id, **values):
                 previous.superseded = True
 
 
-def save_invoice(invoice, validation, matching, duplicate, risk):
+def save_invoice(
+    invoice, validation, matching, duplicate, risk,
+    registration_evidence=None, run_id=None
+):
+
+    if registration_evidence is None:
+        registration_evidence = {}
+
+    registration_evidence["attempted"] = False
 
     # Invalid or unverified invoices remain in processing history.
 
@@ -189,6 +197,9 @@ def save_invoice(invoice, validation, matching, duplicate, risk):
 
         db.execute(text("BEGIN IMMEDIATE"))
 
+        registration_evidence["attempted"] = True
+        registration_evidence["transaction_policy"] = "BEGIN_IMMEDIATE"
+
         # Recheck current vendor, PO, goods receipts and billed balance
         # using the same transaction that registers the invoice.
 
@@ -196,6 +207,8 @@ def save_invoice(invoice, validation, matching, duplicate, risk):
             invoice,
             session=db
         )
+
+        registration_evidence["matching"] = fresh_matching
 
         if (
             fresh_matching.get("status") != "MATCHED"
@@ -219,6 +232,8 @@ def save_invoice(invoice, validation, matching, duplicate, risk):
             po_id=fresh_matching["po_id"],
             session=db
         )
+
+        registration_evidence["duplicate"] = fresh_duplicate
 
         if fresh_duplicate.get("status") != "CLEAR":
             return None, (
@@ -272,6 +287,24 @@ def save_invoice(invoice, validation, matching, duplicate, risk):
             )
 
         db.flush()
+
+        if run_id is not None:
+
+            run = db.scalar(
+                select(ProcessingRun).where(
+                    ProcessingRun.run_id == run_id
+                )
+            )
+
+            if run is None:
+                raise ValueError("Processing run not found.")
+
+            if run.status != "PROCESSING" or run.invoice_id is not None:
+                raise ValueError("Invalid registration run state.")
+
+            # Link the invoice within the registration transaction.
+            run.invoice_id = record.id
+            db.flush()
 
         return record.id, "Invoice saved successfully."
 
@@ -376,7 +409,11 @@ def process_invoice(file_path):
             "Financial validation completed.",
             {
                 "errors": validation.get("errors", []),
-                "warnings": validation.get("warnings", [])
+                "warnings": validation.get("warnings", []),
+                "issues": validation.get("issues", []),
+                "financial_evidence": validation.get(
+                    "financial_evidence", {}
+                )
             }
         )
 
@@ -397,7 +434,11 @@ def process_invoice(file_path):
             {
                 "passed_checks": matching["passed_checks"],
                 "failed_checks": matching["failed_checks"],
-                "warning_checks": matching["warning_checks"]
+                "warning_checks": matching["warning_checks"],
+                "vendor_id": matching.get("vendor_id"),
+                "po_id": matching.get("po_id"),
+                "checks": matching.get("checks", []),
+                "matched_items": matching.get("matched_items", [])
             }
         )
 
@@ -508,6 +549,8 @@ def process_invoice(file_path):
 
         start_stage("PERSISTENCE")
 
+        registration_evidence = {}
+
         try:
 
             invoice_id, persistence_message = save_invoice(
@@ -515,7 +558,9 @@ def process_invoice(file_path):
                 validation,
                 matching,
                 duplicate,
-                risk
+                risk,
+                registration_evidence=registration_evidence,
+                run_id=run_id
             )
 
         except IntegrityError:
@@ -530,7 +575,8 @@ def process_invoice(file_path):
 
         result["persistence"] = {
             "saved": invoice_id is not None,
-            "message": persistence_message
+            "message": persistence_message,
+            "registration_evidence": registration_evidence
         }
 
         log_event(
@@ -538,7 +584,8 @@ def process_invoice(file_path):
             "PERSISTENCE",
             "SAVE_INVOICE",
             "SUCCESS" if invoice_id else "NOT_REGISTERED",
-            persistence_message
+            persistence_message,
+            result["persistence"]
         )
 
         # Fail safely if a payment-ready invoice cannot be saved.
@@ -548,7 +595,18 @@ def process_invoice(file_path):
 
         if final_decision == "PAYMENT_READY" and invoice_id is None:
 
-            final_decision = "ON_HOLD"
+            late_duplicate = registration_evidence.get(
+                "duplicate", {}
+            )
+
+            confirmed_duplicate = (
+                late_duplicate.get("is_duplicate") is True
+                or late_duplicate.get("status") == "DUPLICATE"
+            )
+
+            final_decision = (
+                "BLOCKED" if confirmed_duplicate else "ON_HOLD"
+            )
 
             # Override the payment recommendation, not the risk score.
 
@@ -571,8 +629,10 @@ def process_invoice(file_path):
                     "Reprocess the invoice before payment approval."
                 ],
                 "responsible_team": "Accounts Payable / IT Support",
-                "priority": "HIGH",
-                "payment_decision": "ON_HOLD"
+                "priority": (
+                    "CRITICAL" if confirmed_duplicate else "HIGH"
+                ),
+                "payment_decision": final_decision
             }
 
         result["decision"] = final_decision
@@ -599,7 +659,11 @@ def process_invoice(file_path):
                 "original_risk_decision": risk["decision"],
                 "final_payment_decision": final_decision,
                 "requires_review": result["resolution"]["requires_review"],
-                "persistence_message": persistence_message
+                "persistence_message": persistence_message,
+                "decision_constraints": risk.get(
+                    "decision_constraints", []
+                ),
+                "persistence": result.get("persistence", {})
             }
         )
 

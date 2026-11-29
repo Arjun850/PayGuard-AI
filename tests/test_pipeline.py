@@ -703,3 +703,82 @@ def test_registered_invoice_cannot_be_resubmitted_as_correction(
 
     assert get_run(first["run_id"]).superseded is False
     assert count_records(Invoice) == 1
+
+
+def test_detailed_financial_audit(
+    setup_pipeline, pdf_file
+):
+    result = pipeline.process_invoice(pdf_file)
+
+    assert result["decision"] == "PAYMENT_READY"
+
+    audit = {
+        entry["stage"]: entry["evidence"]
+        for entry in result["audit_trail"]
+    }
+
+    assert "financial_evidence" in audit["VALIDATION"]
+    assert "issues" in audit["VALIDATION"]
+    assert "checks" in audit["MATCHING"]
+    assert "decision_constraints" in audit["FINAL_DECISION"]
+
+
+def test_registration_revalidation_evidence(
+    setup_pipeline, pdf_file
+):
+    result = pipeline.process_invoice(pdf_file)
+
+    evidence = result["persistence"]["registration_evidence"]
+
+    assert evidence["attempted"] is True
+    assert evidence["transaction_policy"] == "BEGIN_IMMEDIATE"
+    assert evidence["matching"]["status"] == "MATCHED"
+    assert evidence["duplicate"]["status"] == "CLEAR"
+
+
+def test_registered_invoice_history_link(
+    setup_pipeline, pdf_file
+):
+    result = pipeline.process_invoice(pdf_file)
+
+    run = get_run(result["run_id"])
+
+    assert run.invoice_id == result["invoice_id"]
+    assert run.status == "COMPLETED"
+
+
+def test_late_duplicate_blocks_payment(
+    setup_pipeline, pdf_file, monkeypatch
+):
+    def late_duplicate(*args, **kwargs):
+
+        kwargs["registration_evidence"]["duplicate"] = {
+            "is_duplicate": True,
+            "status": "DUPLICATE"
+        }
+
+        return None, "Final registration duplicate check failed."
+
+    monkeypatch.setattr(
+        pipeline, "save_invoice", late_duplicate
+    )
+
+    result = pipeline.process_invoice(pdf_file)
+
+    assert result["risk"]["decision"] == "PAYMENT_READY"
+    assert result["decision"] == "BLOCKED"
+    assert result["resolution"]["payment_decision"] == "BLOCKED"
+    assert result["invoice_id"] is None
+
+
+def test_accounting_reconciliation_prevents_registration(
+    setup_pipeline, pdf_file
+):
+    setup_pipeline["subtotal"] += 0.01
+    setup_pipeline["total_amount"] += 0.01
+
+    result = pipeline.process_invoice(pdf_file)
+
+    assert result["invoice_id"] is None
+    assert result["decision"] != "PAYMENT_READY"
+    assert result["persistence"]["saved"] is False
