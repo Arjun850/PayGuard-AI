@@ -1,6 +1,7 @@
 import os
 import json
 import time
+from decimal import Decimal
 
 import httpx
 import httpx2
@@ -78,7 +79,14 @@ def reject_invalid_constant(value):
     raise ValueError("Invalid JSON numeric constant.")
 
 
-def generate_json(contents, temperature=0):
+def generate_json(
+    contents,
+    temperature=0,
+    *,
+    system_instruction=None,
+    response_schema=None,
+    exact_decimal=False,
+):
 
     api_key = os.getenv(
         "GEMINI_API_KEY", ""
@@ -134,6 +142,8 @@ def generate_json(contents, temperature=0):
                         config=types.GenerateContentConfig(
                             temperature=temperature,
                             response_mime_type="application/json",
+                            system_instruction=system_instruction,
+                            response_schema=response_schema,
                         ),
                     )
 
@@ -174,6 +184,7 @@ def generate_json(contents, temperature=0):
                     result = json.loads(
                         response.text,
                         parse_constant=reject_invalid_constant,
+                        parse_float=Decimal if exact_decimal else float,
                     )
 
                     if not isinstance(result, dict):

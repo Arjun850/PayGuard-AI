@@ -376,7 +376,122 @@ def download_report(result):
 # VERIFICATION REPORT
 # --------------------------------------------------
 
+def render_extraction_evidence(result):
+
+    invoice = result.get("invoice") or {}
+
+    if not invoice.get("extraction_method"):
+        return
+
+    grounding = invoice.get("grounding") or {}
+    metadata = invoice.get("document_metadata") or {}
+
+    with st.expander("Document Extraction & Verification"):
+
+        col1, col2, col3 = st.columns(3)
+
+        col1.metric(
+            "Extraction Method",
+            invoice["extraction_method"],
+        )
+
+        col2.metric(
+            "Document Pages",
+            metadata.get("page_count", 0),
+        )
+
+        col3.metric(
+            "Visual Pages",
+            metadata.get("visual_pages", 0),
+        )
+
+        status = grounding.get("status", "UNAVAILABLE")
+
+        if status == "TEXT_MATCH":
+
+            st.success(
+                "Invoice number, total amount and bank account "
+                "matched labeled document text."
+            )
+
+            st.caption(
+                "Text matching does not establish document authenticity "
+                "or verify every extracted field."
+            )
+
+        elif status == "VISION_UNVERIFIED":
+
+            st.warning(
+                "Scanned invoice: independent textual verification "
+                "is unavailable. Human review is required."
+            )
+
+        else:
+
+            st.warning(
+                "Extraction could not be independently verified. "
+                "Human review is required."
+            )
+
+        checks = grounding.get("checks") or {}
+
+        if checks:
+
+            st.dataframe(
+                [
+                    {
+                        "Field": field.replace("_", " ").title(),
+                        "Verification": value,
+                    }
+                    for field, value in checks.items()
+                ],
+                hide_index=True,
+                use_container_width=True,
+            )
+
+        st.write(
+            "**Extraction decision floor:**",
+            grounding.get("decision_floor", "UNAVAILABLE"),
+        )
+
+        source = invoice.get("financial_source_evidence") or {}
+
+        if source:
+
+            st.markdown("#### Financial Source Verification")
+
+            st.caption(
+                "Tax-inclusive invoices require explicitly reported "
+                "financial values. Unsupported inferred values are removed."
+            )
+
+            rows = []
+
+            for field, evidence in source.get("fields", {}).items():
+
+                rows.append({
+                    "Field": field.replace("_", " ").title(),
+                    "AI Extracted Value": str(
+                        evidence.get("original_extracted_value")
+                    ),
+                    "Source Status": evidence.get("status"),
+                    "Reported Values": ", ".join(
+                        evidence.get("reported_values", [])
+                    ) or "Not reported",
+                })
+
+            if rows:
+
+                st.dataframe(
+                    rows,
+                    hide_index=True,
+                    use_container_width=True,
+                )
+
+
 def render_ai_execution(result):
+
+    render_extraction_evidence(result)
 
     sources = [
         (

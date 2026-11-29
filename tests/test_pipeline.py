@@ -1162,6 +1162,30 @@ def test_pipeline_extraction_model_fallback(
         MagicMock(return_value=client),
     )
 
+    import pymupdf
+    from pathlib import Path
+
+    with pymupdf.open() as document:
+
+        page = document.new_page()
+
+        page.insert_text(
+            (50, 50),
+            f"Invoice: {setup_pipeline['invoice_number']}",
+        )
+
+        page.insert_text(
+            (50, 80),
+            f"Total: INR {setup_pipeline['total_amount']}",
+        )
+
+        page.insert_text(
+            (50, 110),
+            f"Bank Account: {setup_pipeline['bank_account']}",
+        )
+
+        Path(pdf_file).write_bytes(document.tobytes())
+
     result = pipeline.process_invoice(pdf_file)
 
     assert result["status"] == "COMPLETED"
@@ -1403,3 +1427,111 @@ def test_post_registration_exception_preserves_invoice(
     assert saved["audit_trail"][-1]["action"] == (
         "FINALIZATION_FAILURE"
     )
+
+
+def test_unverified_extraction_requires_manual_review(
+    setup_pipeline, pdf_file
+):
+    from backend import pipeline
+
+    setup_pipeline["grounding"] = {
+        "status": "UNVERIFIED",
+        "checks": {
+            "invoice_number": "FOUND",
+            "total_amount": "NOT_FOUND",
+        },
+    }
+
+    result = pipeline.process_invoice(pdf_file)
+
+    assert result["status"] == "COMPLETED"
+    assert result["decision"] == "MANUAL_REVIEW"
+    assert result["invoice_id"] is None
+
+
+def test_grounding_cannot_override_blocked_decision(
+    setup_pipeline, pdf_file
+):
+    from backend import pipeline
+
+    setup_pipeline["bank_account"] = "UNVERIFIED-BANK"
+
+    setup_pipeline["grounding"] = {
+        "status": "UNVERIFIED",
+        "checks": {
+            "invoice_number": "FOUND",
+            "total_amount": "NOT_FOUND",
+        },
+    }
+
+    result = pipeline.process_invoice(pdf_file)
+
+    assert result["decision"] == "BLOCKED"
+    assert result["invoice_id"] is None
+
+
+def test_verified_grounding_allows_valid_invoice(
+    setup_pipeline, pdf_file
+):
+    from backend import pipeline
+
+    setup_pipeline["grounding"] = {
+        "status": "TEXT_MATCH",
+        "checks": {
+            "invoice_number": "FOUND",
+            "total_amount": "FOUND",
+            "bank_account": "FOUND",
+        },
+    }
+
+    result = pipeline.process_invoice(pdf_file)
+
+    assert result["decision"] == "PAYMENT_READY"
+    assert result["invoice_id"] is not None
+
+
+def test_vision_invoice_cannot_be_payment_ready(
+    setup_pipeline, pdf_file
+):
+    from backend import pipeline
+
+    setup_pipeline["extraction_method"] = "GEMINI_VISION"
+
+    setup_pipeline["grounding"] = {
+        "status": "VISION_UNVERIFIED",
+        "method": "VISUAL_EXTRACTION",
+        "checks": {
+            "invoice_number": "NOT_INDEPENDENTLY_VERIFIED",
+            "total_amount": "NOT_INDEPENDENTLY_VERIFIED",
+        },
+        "decision_floor": "MANUAL_REVIEW",
+    }
+
+    result = pipeline.process_invoice(pdf_file)
+
+    assert result["status"] == "COMPLETED"
+    assert result["decision"] == "MANUAL_REVIEW"
+    assert result["invoice_id"] is None
+
+
+def test_vision_cannot_bypass_grounding_constraint(
+    setup_pipeline, pdf_file
+):
+    from backend import pipeline
+
+    setup_pipeline["extraction_method"] = "GEMINI_VISION"
+
+    setup_pipeline["grounding"] = {
+        "status": "TEXT_MATCH",
+        "checks": {
+            "invoice_number": "FOUND",
+            "total_amount": "FOUND",
+            "bank_account": "FOUND",
+        },
+    }
+
+    result = pipeline.process_invoice(pdf_file)
+
+    assert result["status"] == "COMPLETED"
+    assert result["decision"] == "MANUAL_REVIEW"
+    assert result["invoice_id"] is None

@@ -603,7 +603,13 @@ def _process_invoice(file_path, on_stage=None):
                 "invoice_number": invoice.get("invoice_number"),
                 "total_amount": invoice.get("total_amount"),
                 "items_count": len(invoice.get("items", [])),
-                "ai_metadata": invoice.get("ai_metadata", {})
+                "ai_metadata": invoice.get("ai_metadata", {}),
+                "grounding": invoice.get("grounding", {}),
+                "extraction_method": invoice.get("extraction_method"),
+                "document_metadata": invoice.get("document_metadata", {}),
+                "financial_source_evidence": invoice.get(
+                    "financial_source_evidence", {}
+                )
             }
         )
 

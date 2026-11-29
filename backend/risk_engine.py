@@ -219,6 +219,37 @@ def calculate_risk(invoice, validation, matching, duplicate):
                 message
             )
 
+    # Independent extraction verification.
+
+    grounding_required = (
+        "grounding" in invoice
+        or "ai_metadata" in invoice
+        or "extraction_method" in invoice
+    )
+
+    grounding = invoice.get("grounding")
+
+    grounding_verified = (
+        invoice.get("extraction_method", "PDF_TEXT") == "PDF_TEXT"
+        and isinstance(grounding, dict)
+        and grounding.get("status") == "TEXT_MATCH"
+        and grounding.get("checks") == {
+            "invoice_number": "FOUND",
+            "total_amount": "FOUND",
+            "bank_account": "FOUND",
+        }
+    )
+
+    if grounding_required and not grounding_verified:
+
+        add_factor(
+            "EXTRACTION_UNVERIFIED",
+            0,
+            "Invoice number, total or bank account could not be independently "
+            "verified against labeled document content. "
+            "Human review is required."
+        )
+
     # 4. Calculate final risk score
 
     risk_score = min(
@@ -318,6 +349,17 @@ def calculate_risk(invoice, validation, matching, duplicate):
         decision_constraints.append({
             "source": "ARITHMETIC_TOLERANCE",
             "decision": tolerance_decision(status)
+        })
+
+    if grounding_required:
+
+        decision_constraints.append({
+            "source": "EXTRACTION_GROUNDING",
+            "decision": (
+                "PAYMENT_READY"
+                if grounding_verified
+                else "MANUAL_REVIEW"
+            )
         })
 
     decision = most_restrictive_decision(
