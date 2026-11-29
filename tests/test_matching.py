@@ -216,3 +216,108 @@ def test_currency_mismatch(invoice, setup_database):
 
     assert result["status"] == "FAILED"
     assert has_check(result, "Currency verification", "FAILED")
+
+def test_exact_remaining_received_quantity(
+    invoice, setup_database
+):
+    setup_database(received=80, billed=60)
+
+    invoice["items"][0]["quantity"] = 20
+
+    result = matching.match_invoice(invoice)
+
+    assert result["status"] == "MATCHED"
+
+
+def test_cumulative_received_quantity_exceeded(
+    invoice, setup_database
+):
+    setup_database(received=80, billed=60)
+
+    invoice["items"][0]["quantity"] = 30
+
+    result = matching.match_invoice(invoice)
+
+    assert result["status"] == "REVIEW"
+
+    assert has_check(
+        result, "goods receipt", "WARNING"
+    )
+
+
+def test_cumulative_ordered_quantity_exceeded(
+    invoice, setup_database
+):
+    setup_database(received=100, billed=60)
+
+    invoice["items"][0]["quantity"] = 50
+
+    result = matching.match_invoice(invoice)
+
+    assert result["status"] == "FAILED"
+
+    assert has_check(
+        result, "ordered quantity", "FAILED"
+    )
+
+
+def test_repeated_line_items_aggregated(
+    invoice, setup_database
+):
+    setup_database(received=80, billed=60)
+
+    invoice["items"][0]["quantity"] = 15
+
+    invoice["items"].append(
+        dict(invoice["items"][0])
+    )
+
+    result = matching.match_invoice(invoice)
+
+    assert result["status"] == "REVIEW"
+
+    receipt_check = next(
+        check for check in result["checks"]
+        if "goods receipt" in check["check"]
+    )
+
+    assert receipt_check["evidence"]["invoice_quantity"] == 30
+    assert receipt_check["evidence"]["shortage_quantity"] == 10
+
+
+def test_fully_billed_goods(
+    invoice, setup_database
+):
+    setup_database(received=80, billed=80)
+
+    result = matching.match_invoice(invoice)
+
+    assert result["status"] == "FAILED"
+
+    assert has_check(
+        result, "goods receipt", "FAILED"
+    )
+
+
+def test_fractional_quantity_rejected(
+    invoice, setup_database
+):
+    setup_database()
+
+    invoice["items"][0]["quantity"] = 10.5
+
+    result = matching.match_invoice(invoice)
+
+    assert result["status"] == "FAILED"
+
+
+def test_price_precision_not_silently_rounded(
+    invoice, setup_database
+):
+    setup_database()
+
+    invoice["items"][0]["unit_price"] = "1000.001"
+
+    result = matching.match_invoice(invoice)
+
+    assert result["status"] == "FAILED"

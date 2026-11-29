@@ -6,6 +6,11 @@ from collections import defaultdict
 from sqlalchemy import select, func
 
 from backend.database import get_db
+from backend.financial import (
+    to_decimal,
+    to_paise as money_to_paise,
+    has_excess_precision
+)
 from backend.models import (
     Vendor,
     PurchaseOrder,
@@ -20,28 +25,12 @@ def normalize(value):
     return str(value or "").strip().upper()
 
 
-def to_decimal(value):
-    if value is None or isinstance(value, bool):
-        raise ValueError("Missing numeric value.")
-
-    value = str(value).replace(",", "")
-    value = value.replace("%", "").replace("₹", "").strip()
-
-    number = Decimal(value)
-
-    if not number.is_finite():
-        raise ValueError("Invalid numeric value.")
-
-    return number
-
-
 def to_paise(value):
-    amount = to_decimal(value) * 100
 
-    if amount != amount.to_integral_value():
+    if has_excess_precision(value):
         raise ValueError("Invalid monetary precision.")
 
-    return int(amount)
+    return money_to_paise(value)
 
 
 def match_invoice(invoice):

@@ -1,10 +1,11 @@
 
 import json
-from decimal import Decimal
+from decimal import DecimalException
 
 from sqlalchemy import select, func
 
 from backend.database import get_db
+from backend.financial import to_paise
 from backend.models import Invoice, Vendor
 
 
@@ -103,9 +104,12 @@ def detect_duplicate(invoice, vendor_id=None, po_id=None):
             and invoice.get("total_amount") is not None
         ):
 
-            total_paise = int(
-                Decimal(str(invoice["total_amount"])) * 100
-            )
+            try:
+                total_paise = to_paise(invoice["total_amount"])
+            except (ValueError, TypeError, DecimalException, OverflowError):
+                # Exact duplicate checks have already completed.
+                # Financial validation handles invalid totals.
+                return build_result()
 
             candidates = db.scalars(
                 select(Invoice).where(
