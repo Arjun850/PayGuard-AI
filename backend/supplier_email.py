@@ -3,7 +3,7 @@
 import re
 
 from backend.database import get_db
-from backend.models import Vendor
+from backend.models import Vendor, PurchaseOrder
 
 
 REQUESTS = {
@@ -81,6 +81,15 @@ def safe_reference(value):
     return None
 
 
+def safe_supplier_name(value):
+    value = str(value or "").strip()
+
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .,&'()-]{0,99}", value):
+        return value
+
+    return None
+
+
 def valid_email(value):
 
     return isinstance(value, str) and bool(
@@ -132,6 +141,33 @@ def build_supplier_draft(result):
 
         if not valid_email(recipient):
             return None
+
+        supplier_name = safe_supplier_name(vendor.name)
+        verified_po = None
+        po_id = matching.get("po_id")
+
+        unsafe_codes = {
+            "MISSING_PO",
+            "PO_NOT_FOUND",
+            "PO_VENDOR_MISMATCH",
+        }
+
+        conflict = any(
+            check.get("code") in unsafe_codes
+            and check.get("status") != "PASSED"
+            for check in matching.get("checks", [])
+        )
+
+        if po_id is not None and not conflict:
+            po = db.get(PurchaseOrder, po_id)
+
+            if (
+                po is not None
+                and po.vendor_id == vendor.id
+                and normalize(po.po_number)
+                == normalize(invoice.get("po_number"))
+            ):
+                verified_po = safe_reference(po.po_number)
 
     requests = []
 
@@ -217,10 +253,29 @@ def build_supplier_draft(result):
         else "We are reviewing your submitted invoice."
     )
 
+    greeting = (
+        f"Dear {supplier_name},"
+        if supplier_name
+        else "Dear Supplier,"
+    )
+
+    po_context = (
+        f"\n\nPurchase Order: {verified_po}"
+        if verified_po
+        else ""
+    )
+
+    payment_status = (
+        "\n\nPayment status: This invoice submission "
+        "has not been cleared for payment processing."
+    )
+
     body = (
-        "Dear Supplier,\n\n"
+        greeting + "\n\n"
         + opening
-        + " Before proceeding, we would appreciate "
+        + po_context
+        + payment_status
+        + "\n\nBefore proceeding, we would appreciate "
         "your assistance with the following:\n\n"
         + "\n".join(
             f"{index}. {request}"

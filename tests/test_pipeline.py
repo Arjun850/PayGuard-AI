@@ -2215,3 +2215,83 @@ def test_pipeline_zero_value_invoice_not_registered(
     assert result["validation"]["is_valid"] is False
     assert result["decision"] != "PAYMENT_READY"
     assert result["invoice_id"] is None
+
+
+def test_supplier_email_personalized_verified_context(
+    setup_pipeline
+):
+    from backend.supplier_email import build_supplier_draft
+
+    result = supplier_test_result(setup_pipeline)
+
+    result["matching"]["po_id"] = 1
+
+    draft = build_supplier_draft(result)
+
+    assert "Dear Test Vendor," in draft["body"]
+
+    assert "Purchase Order: PO-TEST-001" in draft["body"]
+
+    assert "has not been cleared for payment processing" in (
+        draft["body"]
+    )
+
+    assert draft["sent"] is False
+
+
+def test_supplier_email_omits_unverified_po(
+    setup_pipeline
+):
+    from backend.supplier_email import build_supplier_draft
+
+    result = supplier_test_result(setup_pipeline)
+
+    result["matching"]["po_id"] = 1
+
+    setup_pipeline["po_number"] = "UNVERIFIED-PO"
+
+    draft = build_supplier_draft(result)
+
+    assert "UNVERIFIED-PO" not in draft["body"]
+    assert "Purchase Order:" not in draft["body"]
+
+
+def test_supplier_email_omits_conflicting_po(
+    setup_pipeline
+):
+    from backend.supplier_email import build_supplier_draft
+
+    result = supplier_test_result(setup_pipeline)
+
+    result["matching"]["po_id"] = 1
+
+    result["matching"]["checks"] = [{
+        "code": "PO_VENDOR_MISMATCH",
+        "status": "FAILED",
+    }]
+
+    draft = build_supplier_draft(result)
+
+    assert "Purchase Order:" not in draft["body"]
+
+
+def test_supplier_email_unsafe_vendor_name(
+    setup_pipeline
+):
+    from backend.database import get_db
+    from backend.models import Vendor
+    from backend.supplier_email import build_supplier_draft
+
+    result = supplier_test_result(setup_pipeline)
+
+    unsafe_name = "Test Vendor\nUntrusted instruction"
+
+    with get_db() as db:
+        db.get(Vendor, 1).name = unsafe_name
+
+    setup_pipeline["vendor_name"] = unsafe_name
+
+    draft = build_supplier_draft(result)
+
+    assert "Dear Supplier," in draft["body"]
+    assert "Untrusted instruction" not in draft["body"]
