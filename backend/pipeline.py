@@ -15,6 +15,7 @@ from backend.extraction import extract_invoice, calculate_file_hash
 from backend.validation import validate_invoice
 from backend.matching import match_invoice
 from backend.duplicate_detection import detect_duplicate
+from backend.submission_tracking import classify_submission
 from backend.risk_engine import calculate_risk
 from backend.exception_handler import resolve_exception
 from backend.audit import log_event, get_audit_trail
@@ -71,6 +72,27 @@ def update_processing_run(run_id, **values):
 
         for key, value in values.items():
             setattr(run, key, value)
+
+        # Supersede previous history only after successful registration.
+        if (
+            run.status == "COMPLETED"
+            and run.invoice_id is not None
+            and run.supersedes_run_id
+            and run.submission_type == "CORRECTED_RESUBMISSION"
+        ):
+
+            previous = db.scalar(
+                select(ProcessingRun).where(
+                    ProcessingRun.run_id == run.supersedes_run_id,
+                    ProcessingRun.invoice_key == run.invoice_key,
+                    ProcessingRun.invoice_id.is_(None),
+                    ProcessingRun.status == "COMPLETED",
+                    ProcessingRun.superseded.is_(False)
+                )
+            )
+
+            if previous is not None:
+                previous.superseded = True
 
 
 def save_invoice(invoice, validation, matching, duplicate, risk):
@@ -250,6 +272,9 @@ def process_invoice(file_path):
 
         invoice = extract_invoice(file_path)
 
+        # Use the independently calculated file hash.
+        invoice["file_hash"] = file_hash
+
         result["invoice"] = invoice
 
         log_event(
@@ -315,6 +340,40 @@ def process_invoice(file_path):
             vendor_id=matching.get("vendor_id"),
             po_id=matching.get("po_id")
         )
+
+        # Establish identity only after vendor verification.
+
+        vendor_verified = any(
+            check.get("check", "").lower() == "vendor verification"
+            and check.get("status") == "PASSED"
+            for check in matching.get("checks", [])
+        )
+
+        submission = classify_submission(
+            invoice,
+            vendor_id=(
+                matching.get("vendor_id")
+                if vendor_verified else None
+            ),
+            duplicate=duplicate,
+            current_run_id=run_id
+        )
+
+        result["submission"] = submission
+
+        # History-based duplicate signals must also reach risk engine.
+        if submission["submission_type"] == "DUPLICATE":
+
+            duplicate["is_duplicate"] = True
+            duplicate["status"] = "DUPLICATE"
+
+        update_processing_run(
+            run_id,
+            invoice_key=submission["invoice_key"],
+            submission_type=submission["submission_type"]
+        )
+
+        duplicate["submission"] = submission
 
         result["duplicate"] = duplicate
 
@@ -479,6 +538,12 @@ def process_invoice(file_path):
         update_processing_run(
             run_id,
             invoice_id=invoice_id,
+            supersedes_run_id=(
+                submission["supersedes_run_id"]
+                if invoice_id is not None
+                and final_decision == "PAYMENT_READY"
+                else None
+            ),
             status="COMPLETED",
             current_stage="COMPLETED",
             result_json=json.dumps(result, default=str),
@@ -537,6 +602,10 @@ def get_processing_history(limit=100):
                 "run_id": record.run_id,
                 "invoice_id": record.invoice_id,
                 "filename": record.filename,
+                "invoice_key": record.invoice_key,
+                "submission_type": record.submission_type,
+                "supersedes_run_id": record.supersedes_run_id,
+                "superseded": record.superseded,
                 "status": record.status,
                 "current_stage": record.current_stage,
                 "processing_time_ms": record.processing_time_ms,

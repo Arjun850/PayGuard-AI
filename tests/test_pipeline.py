@@ -483,3 +483,168 @@ def test_persistence_failure_resolution_consistency(
     assert final_event["evidence"]["final_payment_decision"] == "ON_HOLD"
 
     assert final_event["evidence"]["original_risk_decision"] == "PAYMENT_READY"
+
+def create_corrected_pdf(pdf_file):
+
+    import pymupdf
+
+    corrected = pdf_file.parent / "corrected_invoice.pdf"
+
+    with pymupdf.open() as document:
+        page = document.new_page()
+        page.insert_text((50, 50), "Corrected Test Invoice")
+        document.save(str(corrected))
+
+    return corrected
+
+
+def get_run(run_id):
+
+    with database.get_db() as db:
+
+        return db.scalar(
+            select(ProcessingRun).where(
+                ProcessingRun.run_id == run_id
+            )
+        )
+
+
+def test_original_submission_tracking(
+    setup_pipeline, pdf_file
+):
+
+    result = pipeline.process_invoice(pdf_file)
+
+    assert result["decision"] == "PAYMENT_READY"
+    assert result["submission"]["submission_type"] == "ORIGINAL"
+
+    record = get_run(result["run_id"])
+
+    assert record.invoice_key == "VENDOR:1:INV-TEST-001"
+    assert record.submission_type == "ORIGINAL"
+
+
+def test_duplicate_submission_tracking(
+    setup_pipeline, pdf_file
+):
+
+    pipeline.process_invoice(pdf_file)
+
+    second = pipeline.process_invoice(pdf_file)
+
+    assert second["submission"]["submission_type"] == "DUPLICATE"
+    assert second["decision"] == "BLOCKED"
+    assert count_records(Invoice) == 1
+
+
+def test_repeat_rejected_submission(
+    setup_pipeline, pdf_file
+):
+
+    setup_pipeline["bank_account"] = "CHANGEDBANK999"
+
+    first = pipeline.process_invoice(pdf_file)
+    second = pipeline.process_invoice(pdf_file)
+
+    assert first["decision"] == "BLOCKED"
+    assert second["decision"] == "BLOCKED"
+
+    assert second["submission"]["submission_type"] == "REPEAT_SUBMISSION"
+
+    assert get_run(first["run_id"]).superseded is False
+
+
+def test_successful_corrected_resubmission(
+    setup_pipeline, pdf_file
+):
+
+    setup_pipeline["bank_account"] = "CHANGEDBANK999"
+
+    first = pipeline.process_invoice(pdf_file)
+
+    assert first["decision"] == "BLOCKED"
+
+    setup_pipeline["bank_account"] = "TESTBANK001"
+
+    corrected = create_corrected_pdf(pdf_file)
+
+    second = pipeline.process_invoice(corrected)
+
+    assert second["submission"]["submission_type"] == "CORRECTED_RESUBMISSION"
+    assert second["decision"] == "PAYMENT_READY"
+    assert second["persistence"]["saved"] is True
+
+    assert get_run(first["run_id"]).superseded is True
+
+    assert get_run(second["run_id"]).supersedes_run_id == first["run_id"]
+
+    assert count_records(Invoice) == 1
+
+
+def test_unsuccessful_correction_not_superseded(
+    setup_pipeline, pdf_file
+):
+
+    setup_pipeline["bank_account"] = "CHANGEDBANK999"
+
+    first = pipeline.process_invoice(pdf_file)
+
+    corrected = create_corrected_pdf(pdf_file)
+
+    second = pipeline.process_invoice(corrected)
+
+    assert second["submission"]["submission_type"] == "CORRECTED_RESUBMISSION"
+    assert second["decision"] == "BLOCKED"
+
+    assert get_run(first["run_id"]).superseded is False
+
+    assert get_run(second["run_id"]).supersedes_run_id is None
+
+    assert count_records(Invoice) == 0
+
+
+def test_retry_after_failed_extraction(
+    setup_pipeline, pdf_file, monkeypatch
+):
+
+    original_extract = pipeline.extract_invoice
+
+    def failed_extraction(file_path):
+        raise RuntimeError("Temporary extraction failure")
+
+    monkeypatch.setattr(
+        pipeline,
+        "extract_invoice",
+        failed_extraction
+    )
+
+    first = pipeline.process_invoice(pdf_file)
+
+    assert first["status"] == "FAILED"
+
+    monkeypatch.setattr(
+        pipeline,
+        "extract_invoice",
+        original_extract
+    )
+
+    second = pipeline.process_invoice(pdf_file)
+
+    assert second["submission"]["submission_type"] == "RETRY"
+    assert second["decision"] == "PAYMENT_READY"
+
+    assert get_run(first["run_id"]).superseded is False
+
+
+def test_submission_history_fields(
+    setup_pipeline, pdf_file
+):
+
+    pipeline.process_invoice(pdf_file)
+
+    history = pipeline.get_processing_history()
+
+    assert history[0]["submission_type"] == "ORIGINAL"
+    assert history[0]["invoice_key"] == "VENDOR:1:INV-TEST-001"
+    assert history[0]["superseded"] is False
+    assert history[0]["supersedes_run_id"] is None
