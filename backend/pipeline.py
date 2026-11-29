@@ -457,7 +457,8 @@ def process_invoice(file_path, on_stage=None):
             {
                 "invoice_number": invoice.get("invoice_number"),
                 "total_amount": invoice.get("total_amount"),
-                "items_count": len(invoice.get("items", []))
+                "items_count": len(invoice.get("items", [])),
+                "ai_metadata": invoice.get("ai_metadata", {})
             }
         )
 
@@ -609,7 +610,8 @@ def process_invoice(file_path, on_stage=None):
             "Exception resolution report generated.",
             {
                 "generated_by": resolution["generated_by"],
-                "requires_review": resolution["requires_review"]
+                "requires_review": resolution["requires_review"],
+                "ai_metadata": resolution.get("ai_metadata", {})
             }
         )
 
@@ -774,6 +776,15 @@ def process_invoice(file_path, on_stage=None):
         result["error"] = str(error)
         result["failed_stage"] = current_stage
 
+        from backend.gemini_service import GeminiServiceError
+
+        if isinstance(error, GeminiServiceError):
+            result["ai_failure"] = {
+                "status": "AI_UNAVAILABLE",
+                "attempt_count": len(error.attempts),
+                "attempts": error.attempts,
+            }
+
         finish_stage(
             "FAILED",
             "Processing failed. Payment is on hold.",
@@ -788,7 +799,8 @@ def process_invoice(file_path, on_stage=None):
             current_stage,
             "PROCESSING_ERROR",
             "FAILED",
-            str(error)
+            str(error),
+            result.get("ai_failure", {})
         )
 
         result["audit_trail"] = get_audit_trail(run_id)

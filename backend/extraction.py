@@ -1,15 +1,10 @@
 
-import os
 import json
 import hashlib
 from pathlib import Path
 
 import pymupdf
-from dotenv import load_dotenv
-from google import genai
-from google.genai import types
-
-load_dotenv(override=True)
+from backend import gemini_service
 
 
 def extract_pdf_text(file_path):
@@ -37,14 +32,6 @@ def calculate_file_hash(file_path):
 
 def extract_invoice(file_path):
     invoice_text = extract_pdf_text(file_path)
-
-    api_key = os.getenv("GEMINI_API_KEY")
-    model = os.getenv("GEMINI_MODEL")
-
-    if not api_key or not model:
-        raise ValueError("Gemini configuration is missing.")
-
-    client = genai.Client(api_key=api_key)
 
     prompt = """
 You are an intelligent accounts payable invoice
@@ -101,22 +88,12 @@ Rules:
 INVOICE TEXT:
 """
 
-    response = client.models.generate_content(
-        model=model,
+    extracted_data, ai_metadata = gemini_service.generate_json(
         contents=prompt + "\n" + invoice_text,
-        config=types.GenerateContentConfig(
-            temperature=0,
-            response_mime_type="application/json"
-        )
+        temperature=0,
     )
 
-    if not response.text:
-        raise ValueError("Gemini returned an empty response.")
-
-    extracted_data = json.loads(response.text)
-
-    if not isinstance(extracted_data, dict):
-        raise ValueError("Invalid invoice JSON structure.")
+    extracted_data["ai_metadata"] = ai_metadata
 
     extracted_data["file_hash"] = calculate_file_hash(
         file_path

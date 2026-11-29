@@ -368,7 +368,114 @@ def download_report(result):
 # VERIFICATION REPORT
 # --------------------------------------------------
 
+def render_ai_execution(result):
+
+    sources = [
+        (
+            "Invoice Extraction",
+            (result.get("invoice") or {}).get(
+                "ai_metadata", {}
+            ),
+        ),
+        (
+            "Exception Resolution",
+            (result.get("resolution") or {}).get(
+                "ai_metadata", {}
+            ),
+        ),
+        (
+            "AI Processing Failure",
+            result.get("ai_failure", {}),
+        ),
+    ]
+
+    with st.expander("AI Execution & Reliability"):
+
+        if not any(metadata for _, metadata in sources):
+            st.info(
+                "AI execution metadata is unavailable "
+                "for this processing run."
+            )
+            return
+
+        for label, metadata in sources:
+
+            if not metadata:
+                continue
+
+            st.markdown(f"**{label}**")
+
+            if metadata.get("status") == "AI_UNAVAILABLE":
+                st.error(
+                    "AI service unavailable. "
+                    "Financial safety policy remains active."
+                )
+
+            elif metadata.get("status") == "INVALID_AI_RESOLUTION":
+                st.warning(
+                    "Invalid AI resolution. "
+                    "Rule-based recommendations applied."
+                )
+
+            elif metadata.get("fallback_used"):
+                st.warning(
+                    "Automatic fallback model activated."
+                )
+
+            else:
+                st.success("AI request completed.")
+
+            col1, col2 = st.columns(2)
+
+            with col1:
+                st.metric(
+                    "Model used",
+                    metadata.get("model_used", "N/A"),
+                )
+
+            with col2:
+                st.metric(
+                    "API attempts",
+                    metadata.get("attempt_count", 0),
+                )
+
+            attempts = metadata.get("attempts", [])
+
+            if attempts:
+                rows = []
+
+                for index, attempt in enumerate(
+                    attempts, start=1
+                ):
+                    rows.append({
+                        "Attempt": index,
+                        "Model": attempt.get("model"),
+                        "Status": attempt.get("status"),
+                        "Reason": attempt.get("reason", "-"),
+                        "Duration (ms)": attempt.get(
+                            "elapsed_ms", 0
+                        ),
+                    })
+
+                st.dataframe(
+                    pd.DataFrame(rows),
+                    hide_index=True,
+                    width="stretch",
+                )
+
+            st.divider()
+
+        st.caption(
+            "AI extracts and explains. "
+            "Deterministic financial rules control "
+            "payment decisions."
+        )
+
+
 def render_stage_timings(result):
+
+    render_ai_execution(result)
+
 
     timings = result.get("stage_timings") or {}
 

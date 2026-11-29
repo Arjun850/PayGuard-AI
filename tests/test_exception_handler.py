@@ -63,11 +63,25 @@ def ai_response():
 @pytest.fixture
 def mock_client(monkeypatch):
 
+    monkeypatch.setenv(
+        "GEMINI_API_KEY", "synthetic-test-key"
+    )
+    monkeypatch.setenv(
+        "GEMINI_MODEL", "test-primary-model"
+    )
+    monkeypatch.setenv(
+        "GEMINI_FALLBACK_MODEL", ""
+    )
+    monkeypatch.setenv(
+        "GEMINI_SECONDARY_FALLBACK_MODEL", ""
+    )
+
+
     client = MagicMock()
     constructor = MagicMock(return_value=client)
 
     monkeypatch.setattr(
-        handler.genai,
+        handler.gemini_service.genai,
         "Client",
         constructor
     )

@@ -10,3 +10,4 @@ plotly==7.2.0
 reportlab==5.1.2
 Pillow==13.0.0
 sqlalchemy==2.1.9
+httpx==0.29.0

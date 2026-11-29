@@ -1,12 +1,7 @@
 
-import os
 import json
 
-from dotenv import load_dotenv
-from google import genai
-from google.genai import types
-
-load_dotenv(override=True)
+from backend import gemini_service
 
 
 def resolve_exception(invoice, validation, matching, duplicate, risk):
@@ -93,21 +88,13 @@ Return only valid JSON using this structure:
 Verification results:
 """
 
+    ai_metadata = {}
+
     try:
-        client = genai.Client(
-            api_key=os.getenv("GEMINI_API_KEY")
+        result, ai_metadata = gemini_service.generate_json(
+            contents=prompt + json.dumps(context, default=str),
+            temperature=0.2,
         )
-
-        response = client.models.generate_content(
-            model=os.getenv("GEMINI_MODEL"),
-            contents=prompt + json.dumps(context),
-            config=types.GenerateContentConfig(
-                temperature=0.2,
-                response_mime_type="application/json"
-            )
-        )
-
-        result = json.loads(response.text)
 
         required_fields = [
             "summary",
@@ -151,18 +138,34 @@ Verification results:
 
         result["requires_review"] = True
         result["generated_by"] = "GEMINI_AI"
+        result["ai_metadata"] = ai_metadata
         result["priority"] = risk["risk_level"]
         result["payment_decision"] = decision
 
         return result
 
-    except Exception:
+    except Exception as error:
+
+        if isinstance(
+            error, gemini_service.GeminiServiceError
+        ):
+            ai_metadata = {
+                "status": "AI_UNAVAILABLE",
+                "attempts": error.attempts,
+                "attempt_count": len(error.attempts),
+            }
+        else:
+            ai_metadata = {
+                **ai_metadata,
+                "status": "INVALID_AI_RESOLUTION",
+            }
 
         # Safe fallback if Gemini API is unavailable
 
         return {
             "requires_review": True,
             "generated_by": "RULE_BASED_FALLBACK",
+            "ai_metadata": ai_metadata,
             "summary": "Financial exceptions require investigation.",
             "root_cause": "; ".join(
                 factor["reason"]

@@ -152,6 +152,20 @@ def pdf_file(tmp_path):
 @pytest.fixture
 def setup_pipeline(test_db, invoice, monkeypatch):
 
+    monkeypatch.setenv(
+        "GEMINI_API_KEY", "synthetic-test-key"
+    )
+    monkeypatch.setenv(
+        "GEMINI_MODEL", "test-primary-model"
+    )
+    monkeypatch.setenv(
+        "GEMINI_FALLBACK_MODEL", ""
+    )
+    monkeypatch.setenv(
+        "GEMINI_SECONDARY_FALLBACK_MODEL", ""
+    )
+
+
     def mock_extract(file_path):
 
         result = deepcopy(invoice)
@@ -187,7 +201,7 @@ def setup_pipeline(test_db, invoice, monkeypatch):
     )
 
     monkeypatch.setattr(
-        handler.genai,
+        handler.gemini_service.genai,
         "Client",
         MagicMock(return_value=client)
     )
@@ -1099,3 +1113,172 @@ def test_failed_stage_timings_saved(
     saved_result = json.loads(run.result_json)
 
     assert saved_result["stage_timings"] == timings
+
+
+# --------------------------------------------------
+# AI RELIABILITY INTEGRATION TESTS
+# --------------------------------------------------
+
+
+def test_pipeline_extraction_model_fallback(
+    setup_pipeline, pdf_file, monkeypatch
+):
+    import json
+    from unittest.mock import MagicMock
+    from google.genai import errors
+    from backend import pipeline, extraction, gemini_service
+
+    monkeypatch.setenv(
+        "GEMINI_FALLBACK_MODEL", "test-fallback-model"
+    )
+
+    monkeypatch.setattr(
+        pipeline,
+        "extract_invoice",
+        extraction.extract_invoice,
+    )
+
+    response = MagicMock()
+    response.text = json.dumps(setup_pipeline)
+
+    client = MagicMock()
+
+    client.models.generate_content.side_effect = [
+        errors.ClientError(
+            429,
+            {
+                "error": {
+                    "code": 429,
+                    "message": "Simulated rate limit",
+                }
+            },
+        ),
+        response,
+    ]
+
+    monkeypatch.setattr(
+        gemini_service.genai,
+        "Client",
+        MagicMock(return_value=client),
+    )
+
+    result = pipeline.process_invoice(pdf_file)
+
+    assert result["status"] == "COMPLETED"
+    assert result["decision"] == "PAYMENT_READY"
+
+    metadata = result["invoice"]["ai_metadata"]
+
+    assert metadata["fallback_used"] is True
+    assert metadata["model_used"] == "test-fallback-model"
+    assert metadata["attempt_count"] == 2
+
+    run = get_run(result["run_id"])
+    saved = json.loads(run.result_json)
+
+    assert saved["invoice"]["ai_metadata"] == metadata
+
+
+def test_pipeline_extraction_api_failure_on_hold(
+    setup_pipeline, pdf_file, monkeypatch
+):
+    import json
+    from unittest.mock import MagicMock
+    from google.genai import errors
+    from backend import pipeline, extraction, gemini_service
+
+    monkeypatch.setattr(
+        pipeline,
+        "extract_invoice",
+        extraction.extract_invoice,
+    )
+
+    client = MagicMock()
+
+    client.models.generate_content.side_effect = (
+        errors.ClientError(
+            401,
+            {
+                "error": {
+                    "code": 401,
+                    "message": "Private API diagnostic",
+                }
+            },
+        )
+    )
+
+    monkeypatch.setattr(
+        gemini_service.genai,
+        "Client",
+        MagicMock(return_value=client),
+    )
+
+    result = pipeline.process_invoice(pdf_file)
+
+    assert result["status"] == "FAILED"
+    assert result["decision"] == "ON_HOLD"
+    assert result["failed_stage"] == "EXTRACTION"
+
+    assert result.get("invoice_id") is None
+
+    assert result["ai_failure"]["attempt_count"] == 1
+
+    assert result["ai_failure"]["attempts"][0][
+        "reason"
+    ] == "HTTP_401"
+
+    assert "Private API diagnostic" not in result["error"]
+
+    run = get_run(result["run_id"])
+    saved = json.loads(run.result_json)
+
+    assert saved["ai_failure"] == result["ai_failure"]
+
+
+def test_pipeline_resolution_api_failure_preserves_decision(
+    setup_pipeline, pdf_file, monkeypatch
+):
+    from unittest.mock import MagicMock
+    from google.genai import errors
+    from backend import pipeline, gemini_service
+
+    setup_pipeline["bank_account"] = "UNVERIFIED-BANK"
+
+    client = MagicMock()
+
+    client.models.generate_content.side_effect = (
+        errors.ClientError(
+            429,
+            {
+                "error": {
+                    "code": 429,
+                    "message": "Simulated rate limit",
+                }
+            },
+        )
+    )
+
+    monkeypatch.setattr(
+        gemini_service.genai,
+        "Client",
+        MagicMock(return_value=client),
+    )
+
+    result = pipeline.process_invoice(pdf_file)
+
+    assert result["status"] == "COMPLETED"
+    assert result["decision"] == "BLOCKED"
+
+    assert result["resolution"]["generated_by"] == (
+        "RULE_BASED_FALLBACK"
+    )
+
+    assert result["resolution"]["payment_decision"] == (
+        "BLOCKED"
+    )
+
+    assert result["resolution"]["ai_metadata"][
+        "status"
+    ] == "AI_UNAVAILABLE"
+
+    assert result.get("invoice_id") is None
