@@ -474,3 +474,68 @@ def test_duplicate_status_alone_is_critical(data):
     assert_risk(
         run_risk(data), 100, "CRITICAL", "BLOCKED"
     )
+
+
+@pytest.mark.parametrize(
+    "code,score",
+    [
+        ("MISSING_PO", 30),
+        ("MISSING_BANK", 30),
+        ("MISSING_GSTIN", 30),
+        ("HEADER_IMBALANCE", 20),
+        ("EXCESS_PRECISION", 20)
+    ]
+)
+def test_structured_validation_warning(data, code, score):
+
+    data["validation"]["status"] = "WARNING"
+
+    data["validation"]["issues"] = [{
+        "code": code,
+        "severity": "WARNING",
+        "message": "Completely changed message."
+    }]
+
+    assert_risk(
+        run_risk(data),
+        score,
+        "MEDIUM",
+        "MANUAL_REVIEW"
+    )
+
+
+def test_structured_validation_error(data):
+
+    data["validation"]["is_valid"] = False
+    data["validation"]["status"] = "FAILED"
+
+    data["validation"]["issues"] = [{
+        "code": "INVALID_NUMERIC_DATA",
+        "severity": "ERROR",
+        "message": "Changed validation message."
+    }]
+
+    assert_risk(
+        run_risk(data),
+        40,
+        "MEDIUM",
+        "ON_HOLD"
+    )
+
+
+def test_unknown_validation_warning_code(data):
+
+    data["validation"]["status"] = "WARNING"
+
+    data["validation"]["issues"] = [{
+        "code": "UNKNOWN_NEW_CODE",
+        "severity": "WARNING",
+        "message": "Unrecognized validation condition."
+    }]
+
+    assert_risk(
+        run_risk(data),
+        50,
+        "HIGH",
+        "ON_HOLD"
+    )

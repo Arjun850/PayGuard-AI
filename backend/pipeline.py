@@ -121,7 +121,7 @@ def save_invoice(invoice, validation, matching, duplicate, risk):
     prepared_items = []
 
     matched_items = {
-        item["item_code"]: item
+        str(item["item_code"]).strip().upper(): item
         for item in matching.get("matched_items", [])
     }
 
@@ -139,7 +139,10 @@ def save_invoice(invoice, validation, matching, duplicate, risk):
             quantity * unit_price * tax_rate / 100
         )
 
-        matched = matched_items.get(item.get("item_code"), {})
+        matched = matched_items.get(
+            str(item.get("item_code") or "").strip().upper(),
+            {}
+        )
 
         prepared_items.append({
             "po_item_id": matched.get("po_item_id"),
@@ -152,6 +155,31 @@ def save_invoice(invoice, validation, matching, duplicate, risk):
             "unit_price": to_paise(unit_price),
             "tax_amount": item_tax
         })
+
+    registered_subtotal = sum(
+        item["quantity"] * item["unit_price"]
+        for item in prepared_items
+    )
+
+    registered_tax = sum(
+        item["tax_amount"]
+        for item in prepared_items
+    )
+
+    if (
+        registered_subtotal != subtotal
+        or registered_tax != tax_amount
+    ):
+        return None, (
+            "Header and line-item amounts require reconciliation "
+            "before invoice registration."
+        )
+
+    if any(
+        item["po_item_id"] is None
+        for item in prepared_items
+    ):
+        return None, "Invoice line item has no verified PO mapping."
 
     with get_db() as db:
 

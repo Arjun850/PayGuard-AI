@@ -42,37 +42,77 @@ def calculate_risk(invoice, validation, matching, duplicate):
 
     # 2. Invoice validation
 
-    for error in validation.get("errors", []):
+    if "issues" in validation:
 
-        add_factor(
-            "VALIDATION_ERROR",
-            40,
-            "Invoice contains financial or data validation errors."
-        )
+        warning_rules = {
+            "MISSING_PO": ("MISSING_PO", 30),
+            "MISSING_BANK": ("MISSING_BANK", 30),
+            "MISSING_GSTIN": ("MISSING_GSTIN", 30),
+            "HEADER_IMBALANCE": ("VALIDATION_WARNING", 20),
+            "CUMULATIVE_DISCREPANCY": ("VALIDATION_WARNING", 20),
+            "ROUNDING_DISCREPANCY": ("VALIDATION_WARNING", 20),
+            "EXCESS_PRECISION": ("VALIDATION_WARNING", 20)
+        }
 
-    for warning in validation.get("warnings", []):
+        for issue in validation["issues"]:
 
-        message = warning.lower()
+            code = issue["code"]
+            severity = issue["severity"]
+            message = issue["message"]
 
-        if "purchase order" in message:
+            if severity == "ERROR":
+                add_factor(
+                    "VALIDATION_ERROR",
+                    40,
+                    message
+                )
+
+            elif severity == "WARNING" and code in warning_rules:
+                factor_code, points = warning_rules[code]
+                add_factor(factor_code, points, message)
+
+            else:
+                add_factor(
+                    "UNKNOWN_VALIDATION_CODE",
+                    50,
+                    message
+                )
+
+    else:
+        # Legacy validation compatibility.
+
+        for error in validation.get("errors", []):
+
             add_factor(
-                "MISSING_PO", 30, warning
+                "VALIDATION_ERROR",
+                40,
+                "Invoice contains financial or data validation errors."
             )
 
-        elif "bank" in message:
-            add_factor(
-                "MISSING_BANK", 30, warning
-            )
+        for warning in validation.get("warnings", []):
 
-        elif "gstin" in message:
-            add_factor(
-                "MISSING_GSTIN", 30, warning
-            )
+            message = warning.lower()
 
-        else:
-            add_factor(
-                "VALIDATION_WARNING", 20, warning
-            )
+            if "purchase order" in message:
+                add_factor(
+                    "MISSING_PO", 30, warning
+                )
+
+            elif "bank" in message:
+                add_factor(
+                    "MISSING_BANK", 30, warning
+                )
+
+            elif "gstin" in message:
+                add_factor(
+                    "MISSING_GSTIN", 30, warning
+                )
+
+            else:
+                add_factor(
+                    "VALIDATION_WARNING", 20, warning
+                )
+
 
     # 3. Three-way matching
 

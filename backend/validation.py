@@ -22,6 +22,19 @@ def validate_invoice(invoice):
 
     errors = []
     warnings = []
+    issues = []
+
+    def add_issue(code, severity, message):
+        issues.append({
+            "code": code,
+            "severity": severity,
+            "message": message
+        })
+
+        if severity == "ERROR":
+            errors.append(message)
+        else:
+            warnings.append(message)
     line_evidence = []
     line_differences = []
     precision_issues = []
@@ -38,16 +51,16 @@ def validate_invoice(invoice):
 
     for field in required_fields:
         if invoice.get(field) in (None, ""):
-            errors.append(f"Missing required field: {field}")
+            add_issue('MISSING_REQUIRED_FIELD', 'ERROR', f"Missing required field: {field}")
 
     if not invoice.get("po_number"):
-        warnings.append("Purchase order number is missing.")
+        add_issue('MISSING_PO', 'WARNING', "Purchase order number is missing.")
 
     if not invoice.get("bank_account"):
-        warnings.append("Bank account details are missing.")
+        add_issue('MISSING_BANK', 'WARNING', "Bank account details are missing.")
 
     if not invoice.get("vendor_gstin"):
-        warnings.append("Vendor GSTIN is missing.")
+        add_issue('MISSING_GSTIN', 'WARNING', "Vendor GSTIN is missing.")
 
     try:
         invoice_date = date.fromisoformat(
@@ -55,10 +68,10 @@ def validate_invoice(invoice):
         )
 
         if invoice_date > date.today():
-            errors.append("Invoice date is in the future.")
+            add_issue('FUTURE_DATE', 'ERROR', "Invoice date is in the future.")
 
     except (ValueError, TypeError):
-        errors.append("Invalid invoice date.")
+        add_issue('INVALID_DATE', 'ERROR', "Invalid invoice date.")
 
     def monetary_value(value, field):
         number = to_decimal(value)
@@ -74,7 +87,7 @@ def validate_invoice(invoice):
     calculated_tax = ZERO
 
     if not isinstance(items, list) or not items:
-        errors.append("Invoice contains no valid line items.")
+        add_issue('INVALID_LINE_ITEMS', 'ERROR', "Invoice contains no valid line items.")
         items = []
 
     for index, item in enumerate(items, start=1):
@@ -95,27 +108,23 @@ def validate_invoice(invoice):
             )
 
             if quantity <= ZERO:
-                errors.append(f"Item {index}: Invalid quantity.")
+                add_issue('INVALID_QUANTITY', 'ERROR', f"Item {index}: Invalid quantity.")
                 continue
 
             if quantity != quantity.to_integral_value():
-                errors.append(
-                    f"Item {index}: Fractional quantity is unsupported."
-                )
+                add_issue('FRACTIONAL_QUANTITY', 'ERROR', f"Item {index}: Fractional quantity is unsupported.")
                 continue
 
             if unit_price < ZERO or amount < ZERO:
-                errors.append(f"Item {index}: Negative monetary amount.")
+                add_issue('NEGATIVE_AMOUNT', 'ERROR', f"Item {index}: Negative monetary amount.")
                 continue
 
             if not ZERO <= tax_rate <= 100:
-                errors.append(f"Item {index}: Invalid tax rate.")
+                add_issue('INVALID_TAX_RATE', 'ERROR', f"Item {index}: Invalid tax rate.")
                 continue
 
             if has_excess_precision(tax_rate):
-                errors.append(
-                    f"Item {index}: Unsupported tax rate precision."
-                )
+                add_issue('INVALID_TAX_PRECISION', 'ERROR', f"Item {index}: Unsupported tax rate precision.")
                 continue
 
             expected_amount = calculate_line_amount(
@@ -151,7 +160,7 @@ def validate_invoice(invoice):
             DecimalException,
             OverflowError
         ):
-            errors.append(f"Item {index}: Invalid numeric data.")
+            add_issue('INVALID_NUMERIC_DATA', 'ERROR', f"Item {index}: Invalid numeric data.")
 
     calculated_total = calculated_subtotal + calculated_tax
 
@@ -172,7 +181,7 @@ def validate_invoice(invoice):
         )
 
         if min(subtotal, tax_amount, total_amount) < ZERO:
-            errors.append("Negative invoice amount.")
+            add_issue('NEGATIVE_AMOUNT', 'ERROR', "Negative invoice amount.")
 
         differences = {
             "subtotal": abs(subtotal - calculated_subtotal),
@@ -192,9 +201,7 @@ def validate_invoice(invoice):
 
         # Preserve exact accounting consistency for registration.
         if total_amount != subtotal + tax_amount:
-            warnings.append(
-                "Invoice header amounts do not balance exactly."
-            )
+            add_issue('HEADER_IMBALANCE', 'WARNING', "Invoice header amounts do not balance exactly.")
 
     except (
         ValueError,
@@ -202,7 +209,7 @@ def validate_invoice(invoice):
         DecimalException,
         OverflowError
     ):
-        errors.append("Invalid invoice financial amounts.")
+        add_issue('INVALID_FINANCIAL_AMOUNTS', 'ERROR', "Invalid invoice financial amounts.")
 
     tolerance = evaluate_invoice_tolerance(
         line_differences,
@@ -213,35 +220,27 @@ def validate_invoice(invoice):
 
     if tolerance_status == "ON_HOLD":
 
-        errors.append(
-            "Financial discrepancy exceeds permitted tolerance."
-        )
+        add_issue('TOLERANCE_EXCEEDED', 'ERROR', "Financial discrepancy exceeds permitted tolerance.")
 
         if header_differences.get("subtotal", 0) > FINANCIAL_REVIEW_PAISE:
-            errors.append("Invoice subtotal mismatch.")
+            add_issue('SUBTOTAL_MISMATCH', 'ERROR', "Invoice subtotal mismatch.")
 
         if header_differences.get("tax", 0) > FINANCIAL_REVIEW_PAISE:
-            errors.append("Incorrect tax amount.")
+            add_issue('TAX_AMOUNT_MISMATCH', 'ERROR', "Incorrect tax amount.")
 
         if header_differences.get("total", 0) > FINANCIAL_REVIEW_PAISE:
-            errors.append("Invoice total amount mismatch.")
+            add_issue('TOTAL_MISMATCH', 'ERROR', "Invoice total amount mismatch.")
 
     elif tolerance_status == "MANUAL_REVIEW":
 
-        warnings.append(
-            "Cumulative financial discrepancy requires manual review."
-        )
+        add_issue('CUMULATIVE_DISCREPANCY', 'WARNING', "Cumulative financial discrepancy requires manual review.")
 
     elif tolerance_status == "WARNING":
 
-        warnings.append(
-            "Financial discrepancy exceeds automatic rounding tolerance."
-        )
+        add_issue('ROUNDING_DISCREPANCY', 'WARNING', "Financial discrepancy exceeds automatic rounding tolerance.")
 
     for field in precision_issues:
-        warnings.append(
-            f"Excess decimal precision: {field}."
-        )
+        add_issue('EXCESS_PRECISION', 'WARNING', f"Excess decimal precision: {field}.")
 
     return {
         "is_valid": len(errors) == 0,
@@ -252,6 +251,7 @@ def validate_invoice(invoice):
             "PASSED"
         ),
 
+        "issues": issues,
         "errors": errors,
         "warnings": warnings,
 
