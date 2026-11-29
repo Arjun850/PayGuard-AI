@@ -1,6 +1,8 @@
 
 import json
 
+from backend.risk_rules import MATCHING_RISK_RULES
+
 from backend.decision_policy import (
     most_restrictive_decision,
     tolerance_decision
@@ -21,7 +23,10 @@ def calculate_risk(invoice, validation, matching, duplicate):
 
     # 1. Duplicate detection
 
-    if duplicate.get("is_duplicate"):
+    if (
+        duplicate.get("is_duplicate")
+        or duplicate.get("status") == "DUPLICATE"
+    ):
         add_factor(
             "DUPLICATE_INVOICE",
             100,
@@ -76,8 +81,28 @@ def calculate_risk(invoice, validation, matching, duplicate):
         if check["status"] == "PASSED":
             continue
 
-        name = check["check"].lower()
         message = check["message"]
+        code = check.get("code")
+
+        if code is not None:
+
+            rule = MATCHING_RISK_RULES.get(code)
+
+            if rule is not None:
+                factor_code, points = rule
+                add_factor(factor_code, points, message)
+
+            else:
+                add_factor(
+                    "UNKNOWN_MATCHING_CODE",
+                    50,
+                    "Unrecognized matching risk code: " + str(code)
+                )
+
+            continue
+
+        # Compatibility for legacy matching results.
+        name = check["check"].lower()
         lower_message = message.lower()
 
         if "bank verification" in name:

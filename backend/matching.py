@@ -41,9 +41,10 @@ def match_invoice(invoice, session=None):
     vendor_id = None
     po_id = None
 
-    def add_check(name, status, message, evidence=None):
+    def add_check(name, status, message, evidence=None, code=None):
         checks.append({
             "check": name,
+            "code": code,
             "status": status,
             "message": message,
             "evidence": evidence or {}
@@ -101,7 +102,8 @@ def match_invoice(invoice, session=None):
                 "Vendor verification",
                 "WARNING",
                 "Vendor could not be verified.",
-                {"invoice_gstin": gstin}
+                {"invoice_gstin": gstin},
+                code='UNKNOWN_VENDOR'
             )
 
             return build_result()
@@ -112,7 +114,8 @@ def match_invoice(invoice, session=None):
             "Vendor verification",
             "PASSED",
             "Vendor found in registered vendor master.",
-            {"vendor_code": vendor.vendor_code}
+            {"vendor_code": vendor.vendor_code},
+                code='CHECK_PASSED'
         )
 
         if normalize(vendor.name) != normalize(
@@ -121,7 +124,8 @@ def match_invoice(invoice, session=None):
             add_check(
                 "Vendor name verification",
                 "WARNING",
-                "Invoice vendor name differs from vendor master."
+                "Invoice vendor name differs from vendor master.",
+                code='VENDOR_NAME_MISMATCH'
             )
 
         # 2. Vendor status
@@ -130,13 +134,15 @@ def match_invoice(invoice, session=None):
             add_check(
                 "Vendor status",
                 "FAILED",
-                "Vendor is not active."
+                "Vendor is not active.",
+                code='INACTIVE_VENDOR'
             )
         else:
             add_check(
                 "Vendor status",
                 "PASSED",
-                "Vendor is active."
+                "Vendor is active.",
+                code='CHECK_PASSED'
             )
 
         # 3. Bank account verification
@@ -148,7 +154,8 @@ def match_invoice(invoice, session=None):
             add_check(
                 "Bank verification",
                 "WARNING",
-                "Bank account or IFSC is missing."
+                "Bank account or IFSC is missing.",
+                code='MISSING_BANK'
             )
 
         elif (
@@ -158,14 +165,16 @@ def match_invoice(invoice, session=None):
             add_check(
                 "Bank verification",
                 "FAILED",
-                "Bank details differ from registered vendor records."
+                "Bank details differ from registered vendor records.",
+                code='BANK_MISMATCH'
             )
 
         else:
             add_check(
                 "Bank verification",
                 "PASSED",
-                "Bank details match vendor master."
+                "Bank details match vendor master.",
+                code='CHECK_PASSED'
             )
 
         # 4. Purchase order verification
@@ -178,7 +187,8 @@ def match_invoice(invoice, session=None):
             add_check(
                 "Purchase order verification",
                 "WARNING",
-                "Purchase order number is missing."
+                "Purchase order number is missing.",
+                code='MISSING_PO'
             )
 
             return build_result()
@@ -194,7 +204,8 @@ def match_invoice(invoice, session=None):
                 "Purchase order verification",
                 "WARNING",
                 "Purchase order not found.",
-                {"po_number": po_number}
+                {"po_number": po_number},
+                code='PO_NOT_FOUND'
             )
 
             return build_result()
@@ -205,7 +216,8 @@ def match_invoice(invoice, session=None):
             "Purchase order verification",
             "PASSED",
             "Purchase order found.",
-            {"po_number": po.po_number}
+            {"po_number": po.po_number},
+                code='CHECK_PASSED'
         )
 
         # 5. PO ownership
@@ -214,7 +226,8 @@ def match_invoice(invoice, session=None):
             add_check(
                 "PO ownership",
                 "FAILED",
-                "Purchase order belongs to a different vendor."
+                "Purchase order belongs to a different vendor.",
+                code='PO_VENDOR_MISMATCH'
             )
 
             return build_result()
@@ -222,7 +235,8 @@ def match_invoice(invoice, session=None):
         add_check(
             "PO ownership",
             "PASSED",
-            "Purchase order belongs to the verified vendor."
+            "Purchase order belongs to the verified vendor.",
+                code='CHECK_PASSED'
         )
 
         # 6. PO status
@@ -231,13 +245,15 @@ def match_invoice(invoice, session=None):
             add_check(
                 "PO status",
                 "FAILED",
-                "Purchase order is not open."
+                "Purchase order is not open.",
+                code='PO_NOT_OPEN'
             )
         else:
             add_check(
                 "PO status",
                 "PASSED",
-                "Purchase order is open."
+                "Purchase order is open.",
+                code='CHECK_PASSED'
             )
 
         # 7. Currency verification
@@ -246,13 +262,15 @@ def match_invoice(invoice, session=None):
             add_check(
                 "Currency verification",
                 "FAILED",
-                "Invoice and purchase order currencies differ."
+                "Invoice and purchase order currencies differ.",
+                code='CURRENCY_MISMATCH'
             )
         else:
             add_check(
                 "Currency verification",
                 "PASSED",
-                "Invoice currency matches purchase order."
+                "Invoice currency matches purchase order.",
+                code='CHECK_PASSED'
             )
 
         # Cumulative PO monetary verification
@@ -270,7 +288,8 @@ def match_invoice(invoice, session=None):
             add_check(
                 "PO monetary limit",
                 "FAILED",
-                "Invoice total is missing or invalid."
+                "Invoice total is missing or invalid.",
+                code='INVALID_INVOICE_TOTAL'
             )
 
         else:
@@ -323,7 +342,8 @@ def match_invoice(invoice, session=None):
                         - po.total_amount
                     ),
                     "tax_inclusive": True
-                }
+                },
+                code="PO_MONETARY_LIMIT_EXCEEDED" if exceeds_limit else "CHECK_PASSED"
             )
 
         # 8. Retrieve purchase order items
@@ -347,7 +367,8 @@ def match_invoice(invoice, session=None):
             add_check(
                 "Line items",
                 "FAILED",
-                "Invoice contains no valid line items."
+                "Invoice contains no valid line items.",
+                code='INVALID_LINE_ITEMS'
             )
 
             return build_result()
@@ -360,7 +381,8 @@ def match_invoice(invoice, session=None):
                 add_check(
                     f"Item {index}",
                     "FAILED",
-                    "Invalid line item structure."
+                    "Invalid line item structure.",
+                code='INVALID_ITEM_STRUCTURE'
                 )
                 continue
 
@@ -373,7 +395,8 @@ def match_invoice(invoice, session=None):
                     f"Item {index} identification",
                     "WARNING",
                     "Invoice item not found in purchase order.",
-                    {"item_code": item_code}
+                    {"item_code": item_code},
+                code='UNKNOWN_ITEM'
                 )
                 continue
 
@@ -394,7 +417,8 @@ def match_invoice(invoice, session=None):
                 add_check(
                     f"Item {index} numeric validation",
                     "FAILED",
-                    "Invalid quantity, price or tax rate."
+                    "Invalid quantity, price or tax rate.",
+                code='INVALID_ITEM_NUMERIC'
                 )
                 continue
 
@@ -404,7 +428,8 @@ def match_invoice(invoice, session=None):
                 f"Item {index} identification",
                 "PASSED",
                 "Invoice item found in purchase order.",
-                {"item_code": item_code}
+                {"item_code": item_code},
+                code='CHECK_PASSED'
             )
 
             # Unit price comparison
@@ -417,13 +442,15 @@ def match_invoice(invoice, session=None):
                     {
                         "invoice_price": unit_price / 100,
                         "po_price": po_item.unit_price / 100
-                    }
+                    },
+                code='UNIT_PRICE_MISMATCH'
                 )
             else:
                 add_check(
                     f"Item {index} price",
                     "PASSED",
-                    "Unit price matches purchase order."
+                    "Unit price matches purchase order.",
+                code='CHECK_PASSED'
                 )
 
             # Tax rate comparison
@@ -432,13 +459,15 @@ def match_invoice(invoice, session=None):
                 add_check(
                     f"Item {index} tax rate",
                     "FAILED",
-                    "Invoice tax rate differs from PO tax rate."
+                    "Invoice tax rate differs from PO tax rate.",
+                code='TAX_RATE_MISMATCH'
                 )
             else:
                 add_check(
                     f"Item {index} tax rate",
                     "PASSED",
-                    "Tax rate matches purchase order."
+                    "Tax rate matches purchase order.",
+                code='CHECK_PASSED'
                 )
 
             matched_items.append({
@@ -510,14 +539,16 @@ def match_invoice(invoice, session=None):
                     f"{po_item.item_code} ordered quantity",
                     "FAILED",
                     "Invoice exceeds remaining ordered quantity.",
-                    evidence
+                    evidence,
+                code='ORDER_QUANTITY_EXCEEDED'
                 )
             else:
                 add_check(
                     f"{po_item.item_code} ordered quantity",
                     "PASSED",
                     "Invoice is within remaining ordered quantity.",
-                    evidence
+                    evidence,
+                code='CHECK_PASSED'
                 )
 
             if remaining_received == 0:
@@ -525,7 +556,8 @@ def match_invoice(invoice, session=None):
                     f"{po_item.item_code} goods receipt",
                     "FAILED",
                     "No unbilled received goods are available.",
-                    evidence
+                    evidence,
+                code='NO_GOODS_RECEIVED'
                 )
 
             elif requested > remaining_received:
@@ -542,7 +574,8 @@ def match_invoice(invoice, session=None):
                         "shortage_value_before_tax": (
                             shortage * po_item.unit_price / 100
                         )
-                    }
+                    },
+                code='PARTIAL_DELIVERY'
                 )
 
             else:
@@ -550,7 +583,8 @@ def match_invoice(invoice, session=None):
                     f"{po_item.item_code} goods receipt",
                     "PASSED",
                     "Sufficient received goods are available.",
-                    evidence
+                    evidence,
+                code='CHECK_PASSED'
                 )
 
     return build_result()

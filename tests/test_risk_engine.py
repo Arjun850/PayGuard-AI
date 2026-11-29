@@ -393,3 +393,84 @@ def test_decision_constraints_evidence(data):
         "source": "ARITHMETIC_TOLERANCE",
         "decision": "MANUAL_REVIEW"
     } in result["decision_constraints"]
+
+
+@pytest.mark.parametrize(
+    "code,status,score,level,decision",
+    [
+        ("BANK_MISMATCH", "FAILED", 90, "CRITICAL", "BLOCKED"),
+        ("PARTIAL_DELIVERY", "WARNING", 35, "MEDIUM", "MANUAL_REVIEW"),
+        ("NO_GOODS_RECEIVED", "FAILED", 60, "HIGH", "ON_HOLD"),
+        ("PO_MONETARY_LIMIT_EXCEEDED", "FAILED", 60, "HIGH", "ON_HOLD"),
+        ("ORDER_QUANTITY_EXCEEDED", "FAILED", 60, "HIGH", "ON_HOLD"),
+        ("UNIT_PRICE_MISMATCH", "FAILED", 60, "HIGH", "ON_HOLD"),
+        ("UNKNOWN_VENDOR", "WARNING", 70, "HIGH", "ON_HOLD"),
+        ("TAX_RATE_MISMATCH", "FAILED", 40, "MEDIUM", "ON_HOLD")
+    ]
+)
+def test_machine_readable_risk_codes(
+    data, code, status, score, level, decision
+):
+    add_check(
+        data,
+        "Completely renamed check",
+        status,
+        "Human-readable message has changed."
+    )
+
+    data["matching"]["checks"][-1]["code"] = code
+
+    assert_risk(
+        run_risk(data),
+        score,
+        level,
+        decision
+    )
+
+
+def test_overbilling_not_double_counted(data):
+
+    for code in [
+        "ORDER_QUANTITY_EXCEEDED",
+        "PO_MONETARY_LIMIT_EXCEEDED"
+    ]:
+
+        add_check(
+            data,
+            "Financial limit check",
+            "FAILED",
+            "Financial limit exceeded."
+        )
+
+        data["matching"]["checks"][-1]["code"] = code
+
+    result = run_risk(data)
+
+    assert_risk(result, 60, "HIGH", "ON_HOLD")
+    assert result["total_risk_factors"] == 1
+
+
+def test_unknown_machine_code_fails_safely(data):
+
+    add_check(
+        data,
+        "New check",
+        "WARNING",
+        "Unknown risk condition."
+    )
+
+    data["matching"]["checks"][-1]["code"] = "UNKNOWN_CODE"
+
+    result = run_risk(data)
+
+    assert result["decision"] == "ON_HOLD"
+
+
+def test_duplicate_status_alone_is_critical(data):
+
+    data["duplicate"]["is_duplicate"] = False
+    data["duplicate"]["status"] = "DUPLICATE"
+
+    assert_risk(
+        run_risk(data), 100, "CRITICAL", "BLOCKED"
+    )
