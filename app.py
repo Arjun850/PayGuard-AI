@@ -14,7 +14,8 @@ import pymupdf
 
 from dotenv import load_dotenv
 
-from backend.database import init_db
+from backend.config import DEMO_MODE
+from backend.startup import initialize_application
 from backend.pipeline import (
     process_invoice,
     get_processing_history
@@ -35,7 +36,25 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-init_db()
+@st.cache_resource(show_spinner=False)
+def initialize_app(demo_mode):
+    return initialize_application(demo_mode)
+
+
+try:
+    startup_result = initialize_app(DEMO_MODE)
+except Exception:
+    st.error(
+        "Database initialization failed. "
+        "Please contact the application administrator."
+    )
+    st.stop()
+
+if DEMO_MODE:
+    st.sidebar.caption(
+        "DEMO MODE | Synthetic financial data"
+    )
+
 
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "20"))
 

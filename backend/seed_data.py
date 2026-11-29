@@ -1,7 +1,8 @@
-from sqlalchemy import select, func
+from sqlalchemy import select, func, text
 
 from backend.database import init_db, get_db
 from backend.models import (
+    Base,
     Vendor,
     PurchaseOrder,
     PurchaseOrderItem,
@@ -13,6 +14,27 @@ def seed_database():
     init_db()
 
     with get_db() as db:
+
+        if db.get_bind().dialect.name != "sqlite":
+            raise RuntimeError("Demo seeding supports SQLite only.")
+
+        db.execute(text("BEGIN IMMEDIATE"))
+
+        existing_tables = []
+
+        for table in Base.metadata.sorted_tables:
+            record = db.execute(
+                select(1).select_from(table).limit(1)
+            ).first()
+
+            if record is not None:
+                existing_tables.append(table.name)
+
+        if existing_tables:
+            return {
+                "status": "SKIPPED_EXISTING",
+                "existing_tables": existing_tables,
+            }
 
         vendors = [
             {
@@ -181,6 +203,14 @@ def seed_database():
 
     print("-" * 40)
     print("PayGuard AI demo database is ready.")
+
+    return {
+        "status": "SEEDED",
+        "vendors": 5,
+        "purchase_orders": 8,
+        "purchase_order_items": 8,
+        "goods_receipts": 7,
+    }
 
 
 if __name__ == "__main__":

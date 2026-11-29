@@ -9,6 +9,10 @@ load_dotenv(BASE_DIR / ".env")
 APP_NAME = os.getenv("APP_NAME", "PayGuard AI")
 APP_ENV = os.getenv("APP_ENV", "development")
 
+DEMO_MODE = (
+    os.getenv("DEMO_MODE", "false").strip().lower() == "true"
+)
+
 DATABASE_DIR = BASE_DIR / "database"
 DATABASE_DIR.mkdir(parents=True, exist_ok=True)
 

@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from threading import Lock
 
 from sqlalchemy import create_engine, event, inspect
 from sqlalchemy.orm import sessionmaker
@@ -41,15 +42,19 @@ SessionLocal = sessionmaker(
 )
 
 
+_initialization_lock = Lock()
+
+
 def init_db():
-    Base.metadata.create_all(bind=engine)
+    with _initialization_lock:
+        if engine.dialect.name != "sqlite":
+            raise RuntimeError(
+                "Database migration supports SQLite only."
+            )
 
-    if engine.dialect.name == "sqlite":
+        Base.metadata.create_all(bind=engine)
+
         return migrate_database(engine)
-
-    raise RuntimeError(
-        "Database migration supports SQLite only."
-    )
 
 
 @contextmanager
