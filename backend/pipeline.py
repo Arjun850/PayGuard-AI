@@ -309,7 +309,7 @@ def save_invoice(
         return record.id, "Invoice saved successfully."
 
 
-def process_invoice(file_path):
+def process_invoice(file_path, on_stage=None):
 
     file_path = Path(file_path)
 
@@ -327,22 +327,90 @@ def process_invoice(file_path):
         "status": "PROCESSING"
     }
 
+    result["stage_timings"] = {}
+
     current_stage = "UPLOAD"
+    stage_started_at = time.perf_counter()
+
+    def emit_stage(stage, status, detail):
+        if on_stage is None:
+            return
+
+        try:
+            on_stage(stage, status, detail)
+        except Exception:
+            # UI notification failures must not change
+            # financial processing or payment decisions.
+            import logging
+            logging.getLogger(__name__).warning(
+                "Stage callback failed."
+            )
 
     def start_stage(stage):
 
-        nonlocal current_stage
+        nonlocal current_stage, stage_started_at
 
         current_stage = stage
+        stage_started_at = time.perf_counter()
+
+        emit_stage(
+            stage,
+            "RUNNING",
+            {
+                "message": "Processing stage started.",
+                "elapsed_ms": 0,
+            },
+        )
 
         update_processing_run(
             run_id,
             current_stage=stage
         )
 
+    def finish_stage(status, message, notify=True):
+
+        elapsed_ms = int(
+            (time.perf_counter() - stage_started_at) * 1000
+        )
+
+        detail = {
+            "message": message,
+            "elapsed_ms": elapsed_ms,
+        }
+
+        result["stage_timings"][current_stage] = {
+            "status": status,
+            **detail,
+        }
+
+        if notify:
+            emit_stage(
+                current_stage,
+                status,
+                detail,
+            )
+
+        return detail
+
+    def record_stage(
+        run_id, stage, action, status, message, evidence
+    ):
+
+        log_event(
+            run_id, stage, action,
+            status, message, evidence
+        )
+
+        # Final decision is emitted only after the
+        # completed processing run is saved.
+        if stage != "FINAL_DECISION":
+            finish_stage(status, message)
+
     try:
 
         # STAGE 1: FILE VERIFICATION
+
+        start_stage("UPLOAD")
 
         if not file_path.exists():
             raise FileNotFoundError("Invoice file not found.")
@@ -357,7 +425,7 @@ def process_invoice(file_path):
             file_hash=file_hash
         )
 
-        log_event(
+        record_stage(
             run_id,
             "UPLOAD",
             "RECEIVE_INVOICE",
@@ -380,7 +448,7 @@ def process_invoice(file_path):
 
         result["invoice"] = invoice
 
-        log_event(
+        record_stage(
             run_id,
             "EXTRACTION",
             "EXTRACT_INVOICE",
@@ -401,7 +469,7 @@ def process_invoice(file_path):
 
         result["validation"] = validation
 
-        log_event(
+        record_stage(
             run_id,
             "VALIDATION",
             "VALIDATE_INVOICE",
@@ -425,7 +493,7 @@ def process_invoice(file_path):
 
         result["matching"] = matching
 
-        log_event(
+        record_stage(
             run_id,
             "MATCHING",
             "THREE_WAY_MATCH",
@@ -488,7 +556,7 @@ def process_invoice(file_path):
 
         result["duplicate"] = duplicate
 
-        log_event(
+        record_stage(
             run_id,
             "DUPLICATE_DETECTION",
             "CHECK_DUPLICATE",
@@ -510,7 +578,7 @@ def process_invoice(file_path):
 
         result["risk"] = risk
 
-        log_event(
+        record_stage(
             run_id,
             "RISK_ASSESSMENT",
             "CALCULATE_RISK",
@@ -533,7 +601,7 @@ def process_invoice(file_path):
 
         result["resolution"] = resolution
 
-        log_event(
+        record_stage(
             run_id,
             "EXCEPTION_RESOLUTION",
             "GENERATE_RESOLUTION",
@@ -579,7 +647,7 @@ def process_invoice(file_path):
             "registration_evidence": registration_evidence
         }
 
-        log_event(
+        record_stage(
             run_id,
             "PERSISTENCE",
             "SAVE_INVOICE",
@@ -590,6 +658,8 @@ def process_invoice(file_path):
 
         # Fail safely if a payment-ready invoice cannot be saved.
         # Preserve the original financial risk assessment.
+
+        start_stage("FINAL_DECISION")
 
         final_decision = risk["decision"]
 
@@ -645,9 +715,7 @@ def process_invoice(file_path):
 
         # STAGE 9: FINAL DECISION
 
-        start_stage("FINAL_DECISION")
-
-        log_event(
+        record_stage(
             run_id,
             "FINAL_DECISION",
             "FINALIZE_PROCESSING",
@@ -669,6 +737,12 @@ def process_invoice(file_path):
 
         result["audit_trail"] = get_audit_trail(run_id)
 
+        final_stage_detail = finish_stage(
+            final_decision,
+            f"Final payment decision: {final_decision}",
+            notify=False,
+        )
+
         update_processing_run(
             run_id,
             invoice_id=invoice_id,
@@ -685,6 +759,12 @@ def process_invoice(file_path):
             completed_at=utc_now()
         )
 
+        emit_stage(
+            "FINAL_DECISION",
+            final_decision,
+            final_stage_detail,
+        )
+
         return result
 
     except Exception as error:
@@ -693,6 +773,11 @@ def process_invoice(file_path):
         result["decision"] = "ON_HOLD"
         result["error"] = str(error)
         result["failed_stage"] = current_stage
+
+        finish_stage(
+            "FAILED",
+            "Processing failed. Payment is on hold.",
+        )
 
         result["processing_time_ms"] = int(
             (time.perf_counter() - start_time) * 1000

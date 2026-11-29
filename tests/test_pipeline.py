@@ -782,3 +782,320 @@ def test_accounting_reconciliation_prevents_registration(
     assert result["invoice_id"] is None
     assert result["decision"] != "PAYMENT_READY"
     assert result["persistence"]["saved"] is False
+
+
+# --------------------------------------------------
+# LIVE STAGE CALLBACK TESTS
+# --------------------------------------------------
+
+EXPECTED_LIVE_STAGES = [
+    "UPLOAD",
+    "EXTRACTION",
+    "VALIDATION",
+    "MATCHING",
+    "DUPLICATE_DETECTION",
+    "RISK_ASSESSMENT",
+    "EXCEPTION_RESOLUTION",
+    "PERSISTENCE",
+    "FINAL_DECISION",
+]
+
+
+def test_live_callback_stage_order(setup_pipeline, pdf_file):
+    from backend.pipeline import process_invoice
+
+    events = []
+
+    def callback(stage, status, detail):
+        events.append((stage, status, detail))
+
+    result = process_invoice(
+        pdf_file,
+        on_stage=callback,
+    )
+
+    assert result["status"] == "COMPLETED"
+    assert result["decision"] == "PAYMENT_READY"
+
+    assert len(events) == 18
+
+    assert [
+        stage for stage, status, detail in events
+        if status == "RUNNING"
+    ] == EXPECTED_LIVE_STAGES
+
+    expected_statuses = [
+        "SUCCESS",
+        "SUCCESS",
+        "PASSED",
+        "MATCHED",
+        "CLEAR",
+        "SUCCESS",
+        "SUCCESS",
+        "SUCCESS",
+        "PAYMENT_READY",
+    ]
+
+    for index, stage in enumerate(EXPECTED_LIVE_STAGES):
+        started = events[index * 2]
+        finished = events[index * 2 + 1]
+
+        assert started[0] == stage
+        assert started[1] == "RUNNING"
+
+        assert finished[0] == stage
+        assert finished[1] == expected_statuses[index]
+
+        assert started[2]["elapsed_ms"] == 0
+        assert isinstance(
+            finished[2]["elapsed_ms"], int
+        )
+        assert finished[2]["elapsed_ms"] >= 0
+        assert finished[2]["message"]
+
+
+def test_live_callback_extraction_failure(
+    setup_pipeline, pdf_file, monkeypatch
+):
+    from backend import pipeline
+
+    events = []
+
+    def fail_extraction(*args, **kwargs):
+        raise RuntimeError(
+            "Simulated extraction failure"
+        )
+
+    monkeypatch.setattr(
+        pipeline,
+        "extract_invoice",
+        fail_extraction,
+    )
+
+    result = pipeline.process_invoice(
+        pdf_file,
+        on_stage=lambda stage, status, detail:
+            events.append((stage, status)),
+    )
+
+    assert result["status"] == "FAILED"
+    assert result["decision"] == "ON_HOLD"
+    assert result["failed_stage"] == "EXTRACTION"
+
+    assert events == [
+        ("UPLOAD", "RUNNING"),
+        ("UPLOAD", "SUCCESS"),
+        ("EXTRACTION", "RUNNING"),
+        ("EXTRACTION", "FAILED"),
+    ]
+
+
+def test_live_callback_missing_file(
+    setup_pipeline, tmp_path
+):
+    from backend.pipeline import process_invoice
+
+    events = []
+
+    result = process_invoice(
+        tmp_path / "missing.pdf",
+        on_stage=lambda stage, status, detail:
+            events.append((stage, status)),
+    )
+
+    assert result["status"] == "FAILED"
+    assert result["decision"] == "ON_HOLD"
+
+    assert events == [
+        ("UPLOAD", "RUNNING"),
+        ("UPLOAD", "FAILED"),
+    ]
+
+
+def test_live_callback_duplicate_decision(
+    setup_pipeline, pdf_file
+):
+    from backend.pipeline import process_invoice
+
+    first = process_invoice(pdf_file)
+
+    assert first["decision"] == "PAYMENT_READY"
+
+    events = []
+
+    result = process_invoice(
+        pdf_file,
+        on_stage=lambda stage, status, detail:
+            events.append((stage, status)),
+    )
+
+    assert result["status"] == "COMPLETED"
+    assert result["decision"] == "BLOCKED"
+
+    assert (
+        "DUPLICATE_DETECTION", "DUPLICATE"
+    ) in events
+
+    assert (
+        "PERSISTENCE", "NOT_REGISTERED"
+    ) in events
+
+    assert events[-1] == (
+        "FINAL_DECISION", "BLOCKED"
+    )
+
+
+def test_callback_failure_does_not_change_decision(
+    setup_pipeline, pdf_file
+):
+    from backend.pipeline import process_invoice
+
+    def broken_callback(stage, status, detail):
+        raise RuntimeError(
+            "Simulated UI callback failure"
+        )
+
+    result = process_invoice(
+        pdf_file,
+        on_stage=broken_callback,
+    )
+
+    assert result["status"] == "COMPLETED"
+    assert result["decision"] == "PAYMENT_READY"
+    assert result["invoice_id"] is not None
+
+
+def test_final_callback_after_database_commit(
+    setup_pipeline, pdf_file
+):
+    from backend.pipeline import process_invoice
+    from backend.database import get_db
+    from backend.models import ProcessingRun
+    from sqlalchemy import select
+
+    committed_statuses = []
+
+    def callback(stage, status, detail):
+
+        if (
+            stage == "FINAL_DECISION"
+            and status == "PAYMENT_READY"
+        ):
+            with get_db() as db:
+                run = db.scalar(
+                    select(ProcessingRun)
+                    .order_by(ProcessingRun.id.desc())
+                    .limit(1)
+                )
+
+                committed_statuses.append(
+                    (run.status, run.invoice_id)
+                )
+
+    result = process_invoice(
+        pdf_file,
+        on_stage=callback,
+    )
+
+    assert committed_statuses == [
+        ("COMPLETED", result["invoice_id"])
+    ]
+
+
+# --------------------------------------------------
+# PERMANENT STAGE TIMING TESTS
+# --------------------------------------------------
+
+
+def test_stage_timings_saved_in_database(
+    setup_pipeline, pdf_file
+):
+    import json
+    from backend.pipeline import process_invoice
+
+    result = process_invoice(pdf_file)
+
+    assert result["decision"] == "PAYMENT_READY"
+
+    timings = result["stage_timings"]
+
+    assert list(timings) == EXPECTED_LIVE_STAGES
+    assert len(timings) == 9
+
+    for stage, detail in timings.items():
+        assert isinstance(detail["elapsed_ms"], int)
+        assert detail["elapsed_ms"] >= 0
+        assert detail["status"]
+        assert detail["message"]
+
+    run = get_run(result["run_id"])
+
+    saved_result = json.loads(run.result_json)
+
+    assert saved_result["stage_timings"] == timings
+
+    assert timings["FINAL_DECISION"]["status"] == (
+        "PAYMENT_READY"
+    )
+
+
+def test_callback_and_saved_timings_consistent(
+    setup_pipeline, pdf_file
+):
+    from backend.pipeline import process_invoice
+
+    callback_timings = {}
+
+    def callback(stage, status, detail):
+        if status != "RUNNING":
+            callback_timings[stage] = {
+                "status": status,
+                **detail,
+            }
+
+    result = process_invoice(
+        pdf_file,
+        on_stage=callback,
+    )
+
+    assert len(callback_timings) == 9
+    assert callback_timings == result["stage_timings"]
+
+
+def test_failed_stage_timings_saved(
+    setup_pipeline, pdf_file, monkeypatch
+):
+    import json
+    from backend import pipeline
+
+    def fail_extraction(*args, **kwargs):
+        raise RuntimeError(
+            "Simulated extraction failure"
+        )
+
+    monkeypatch.setattr(
+        pipeline,
+        "extract_invoice",
+        fail_extraction,
+    )
+
+    result = pipeline.process_invoice(pdf_file)
+
+    assert result["status"] == "FAILED"
+    assert result["decision"] == "ON_HOLD"
+
+    timings = result["stage_timings"]
+
+    assert list(timings) == [
+        "UPLOAD",
+        "EXTRACTION",
+    ]
+
+    assert timings["UPLOAD"]["status"] == "SUCCESS"
+    assert timings["EXTRACTION"]["status"] == "FAILED"
+
+    run = get_run(result["run_id"])
+
+    saved_result = json.loads(run.result_json)
+
+    assert saved_result["stage_timings"] == timings

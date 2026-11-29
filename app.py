@@ -368,6 +368,53 @@ def download_report(result):
 # VERIFICATION REPORT
 # --------------------------------------------------
 
+def render_stage_timings(result):
+
+    timings = result.get("stage_timings") or {}
+
+    with st.expander("Processing Performance"):
+
+        if not timings:
+            st.info(
+                "Stage timings are unavailable for this "
+                "historical processing run."
+            )
+            return
+
+        rows = []
+
+        for stage, detail in timings.items():
+
+            rows.append({
+                "Stage": stage.replace("_", " ").title(),
+                "Status": detail.get("status", "UNKNOWN"),
+                "Duration (ms)": detail.get("elapsed_ms", 0),
+                "Duration (s)": round(
+                    detail.get("elapsed_ms", 0) / 1000, 3
+                ),
+            })
+
+        st.dataframe(
+            pd.DataFrame(rows),
+            hide_index=True,
+            width="stretch",
+        )
+
+        total = result.get("processing_time_ms")
+
+        if total is not None:
+            st.metric(
+                "Total processing time",
+                f"{total / 1000:.3f}s",
+            )
+
+        st.caption(
+            "Measured backend execution timings. "
+            "Final database commit and UI rendering overhead "
+            "may not be included in individual stage timings."
+        )
+
+
 def render_result(result):
 
     st.divider()
@@ -396,6 +443,8 @@ def render_result(result):
             "Resolve the processing error before "
             "attempting another verification."
         )
+
+        render_stage_timings(result)
 
         render_audit_trail(
             result.get("audit_trail", [])
@@ -910,6 +959,8 @@ def render_result(result):
             len(trail)
         )
 
+        render_stage_timings(result)
+
         render_audit_trail(trail)
 
     # --------------------------------------------------
@@ -1395,6 +1446,7 @@ elif page == "Process Invoice":
             st.markdown("**Verification Workflow**")
 
             stages = [
+                "File Verification",
                 "AI Invoice Extraction",
                 "Financial Validation",
                 "Three-way Matching",
@@ -1402,7 +1454,7 @@ elif page == "Process Invoice":
                 "Financial Risk Assessment",
                 "AI Exception Resolution",
                 "Database Registration",
-                "Audit Trail Generation"
+                "Final Payment Decision"
             ]
 
             for index, stage in enumerate(
@@ -1436,9 +1488,94 @@ elif page == "Process Invoice":
                         expanded=True
                     ) as status:
 
-                        st.write(
-                            "Preparing uploaded document..."
+                        live_stages = {
+                            "UPLOAD": "File verification",
+                            "EXTRACTION": "AI invoice extraction",
+                            "VALIDATION": "Financial validation",
+                            "MATCHING": "Three-way matching",
+                            "DUPLICATE_DETECTION": "Duplicate detection",
+                            "RISK_ASSESSMENT": "Financial risk assessment",
+                            "EXCEPTION_RESOLUTION": "Exception resolution",
+                            "PERSISTENCE": "Database registration",
+                            "FINAL_DECISION": "Final payment decision",
+                        }
+
+                        progress_bar = st.progress(
+                            0,
+                            text="0 of 9 stages finished",
                         )
+
+                        stage_rows = {}
+                        completed_stages = set()
+
+                        for index, (key, label) in enumerate(
+                            live_stages.items(), start=1
+                        ):
+                            stage_rows[key] = st.empty()
+
+                            stage_rows[key].markdown(
+                                f"⚪ **{index}. {label}** — Pending"
+                            )
+
+                        def update_live_stage(
+                            stage, stage_status, detail
+                        ):
+                            if stage not in stage_rows:
+                                return
+
+                            label = live_stages[stage]
+                            index = list(live_stages).index(stage) + 1
+
+                            if stage_status == "RUNNING":
+
+                                stage_rows[stage].markdown(
+                                    f"🔵 **{index}. {label}** — Running..."
+                                )
+
+                                return
+
+                            if stage_status in {
+                                "SUCCESS",
+                                "PASSED",
+                                "MATCHED",
+                                "CLEAR",
+                                "PAYMENT_READY",
+                            }:
+                                icon = "✅"
+
+                            elif stage_status in {
+                                "FAILED",
+                                "DUPLICATE",
+                                "BLOCKED",
+                            }:
+                                icon = "🔴"
+
+                            else:
+                                icon = "🟠"
+
+                            elapsed = detail.get(
+                                "elapsed_ms", 0
+                            ) / 1000
+
+                            readable_status = (
+                                stage_status.replace("_", " ")
+                            )
+
+                            stage_rows[stage].markdown(
+                                f"{icon} **{index}. {label}**"
+                                f" — {readable_status}"
+                                f" · {elapsed:.3f}s"
+                            )
+
+                            completed_stages.add(stage)
+
+                            progress_bar.progress(
+                                len(completed_stages) / len(live_stages),
+                                text=(
+                                    f"{len(completed_stages)} of "
+                                    f"{len(live_stages)} stages finished"
+                                ),
+                            )
 
                         with tempfile.TemporaryDirectory() as folder:
 
@@ -1452,13 +1589,9 @@ elif page == "Process Invoice":
 
                             file_path.write_bytes(file_data)
 
-                            st.write(
-                                "Running AI extraction and "
-                                "financial verification..."
-                            )
-
                             result = process_invoice(
-                                file_path
+                                file_path,
+                                on_stage=update_live_stage,
                             )
 
                             st.session_state[
@@ -1470,10 +1603,19 @@ elif page == "Process Invoice":
                             status.update(
                                 label="Invoice analysis completed",
                                 state="complete",
-                                expanded=False
+                                expanded=True
                             )
 
                         else:
+
+                            for index, (key, label) in enumerate(
+                                live_stages.items(), start=1
+                            ):
+                                if key not in completed_stages:
+                                    stage_rows[key].markdown(
+                                        f"⚪ **{index}. {label}**"
+                                        " — Not executed"
+                                    )
 
                             status.update(
                                 label="Invoice processing failed",
