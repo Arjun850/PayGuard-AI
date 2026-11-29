@@ -22,3 +22,8 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "")
 
 DEFAULT_CURRENCY = os.getenv("DEFAULT_CURRENCY", "INR")
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "20"))
+
+# Financial arithmetic tolerance policy (integer paise)
+FINANCIAL_AUTO_PASS_PAISE = 5
+FINANCIAL_WARNING_PAISE = 100
+FINANCIAL_REVIEW_PAISE = 500
