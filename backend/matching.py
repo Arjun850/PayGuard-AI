@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 
 import json
 from decimal import Decimal, InvalidOperation
@@ -33,7 +34,7 @@ def to_paise(value):
     return money_to_paise(value)
 
 
-def match_invoice(invoice):
+def match_invoice(invoice, session=None):
     checks = []
     matched_items = []
 
@@ -77,7 +78,10 @@ def match_invoice(invoice):
             "matched_items": matched_items
         }
 
-    with get_db() as db:
+    with (
+        get_db() if session is None
+        else nullcontext(session)
+    ) as db:
 
         # 1. Vendor verification
 
@@ -249,6 +253,77 @@ def match_invoice(invoice):
                 "Currency verification",
                 "PASSED",
                 "Invoice currency matches purchase order."
+            )
+
+        # Cumulative PO monetary verification
+
+        try:
+            invoice_total = to_paise(
+                invoice.get("total_amount")
+            )
+
+            if invoice_total < 0:
+                raise ValueError("Negative invoice total.")
+
+        except (ValueError, TypeError, InvalidOperation, OverflowError):
+
+            add_check(
+                "PO monetary limit",
+                "FAILED",
+                "Invoice total is missing or invalid."
+            )
+
+        else:
+
+            previously_billed_amount = db.scalar(
+                select(
+                    func.coalesce(
+                        func.sum(Invoice.total_amount), 0
+                    )
+                ).where(
+                    Invoice.po_id == po.id,
+                    Invoice.status.in_([
+                        "PAYMENT_READY",
+                        "APPROVED",
+                        "PAID"
+                    ])
+                )
+            )
+
+            remaining_amount = max(
+                0, po.total_amount - previously_billed_amount
+            )
+
+            exceeds_limit = (
+                previously_billed_amount + invoice_total
+                > po.total_amount
+            )
+
+            add_check(
+                "PO monetary limit",
+                "FAILED" if exceeds_limit else "PASSED",
+                (
+                    "Invoice exceeds remaining PO monetary balance."
+                    if exceeds_limit else
+                    "Invoice is within remaining PO monetary balance."
+                ),
+                {
+                    "currency": po.currency,
+                    "po_total_paise": po.total_amount,
+                    "previously_billed_paise": previously_billed_amount,
+                    "remaining_balance_paise": remaining_amount,
+                    "invoice_total_paise": invoice_total,
+                    "projected_billed_paise": (
+                        previously_billed_amount + invoice_total
+                    ),
+                    "excess_amount_paise": max(
+                        0,
+                        previously_billed_amount
+                        + invoice_total
+                        - po.total_amount
+                    ),
+                    "tax_inclusive": True
+                }
             )
 
         # 8. Retrieve purchase order items

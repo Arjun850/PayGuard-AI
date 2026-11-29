@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 
 import json
 from decimal import DecimalException
@@ -13,7 +14,7 @@ def normalize(value):
     return str(value or "").strip().upper()
 
 
-def detect_duplicate(invoice, vendor_id=None, po_id=None):
+def detect_duplicate(invoice, vendor_id=None, po_id=None, session=None):
     matches = []
 
     def build_result():
@@ -32,7 +33,10 @@ def detect_duplicate(invoice, vendor_id=None, po_id=None):
             "matches": matches
         }
 
-    with get_db() as db:
+    with (
+        get_db() if session is None
+        else nullcontext(session)
+    ) as db:
 
         # 1. Exact file hash detection
 

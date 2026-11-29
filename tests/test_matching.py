@@ -17,6 +17,7 @@ def invoice():
         "ifsc_code": "TESTIFSC001",
         "po_number": "PO-TEST-001",
         "currency": "INR",
+        "total_amount": 11800,
         "items": [
             {
                 "item_code": "ITEM-001",
@@ -33,7 +34,13 @@ def invoice():
 @pytest.fixture
 def setup_database(monkeypatch):
 
-    def configure(received=100, billed=0, unknown_vendor=False):
+    def configure(
+        received=100,
+        billed=0,
+        unknown_vendor=False,
+        billed_amount=0,
+        po_total=11800000
+    ):
 
         vendor = SimpleNamespace(
             id=1,
@@ -50,7 +57,8 @@ def setup_database(monkeypatch):
             po_number="PO-TEST-001",
             vendor_id=1,
             status="OPEN",
-            currency="INR"
+            currency="INR",
+            total_amount=po_total
         )
 
         po_item = SimpleNamespace(
@@ -67,6 +75,7 @@ def setup_database(monkeypatch):
         db.scalar.side_effect = [
             None if unknown_vendor else vendor,
             po,
+            billed_amount,
             received,
             billed
         ]
@@ -321,3 +330,135 @@ def test_price_precision_not_silently_rounded(
     result = matching.match_invoice(invoice)
 
     assert result["status"] == "FAILED"
+
+
+def test_po_monetary_limit_passed(
+    invoice, setup_database
+):
+    setup_database(
+        po_total=10000000,
+        billed_amount=7000000
+    )
+
+    invoice["total_amount"] = 20000
+
+    result = matching.match_invoice(invoice)
+
+    assert has_check(
+        result, "PO monetary limit", "PASSED"
+    )
+
+
+def test_po_monetary_exact_remaining_balance(
+    invoice, setup_database
+):
+    setup_database(
+        po_total=10000000,
+        billed_amount=7000000
+    )
+
+    invoice["total_amount"] = 30000
+
+    result = matching.match_invoice(invoice)
+
+    assert has_check(
+        result, "PO monetary limit", "PASSED"
+    )
+
+
+def test_po_monetary_limit_exceeded(
+    invoice, setup_database
+):
+    setup_database(
+        po_total=10000000,
+        billed_amount=7000000
+    )
+
+    invoice["total_amount"] = 40000
+
+    result = matching.match_invoice(invoice)
+
+    assert result["status"] == "FAILED"
+
+    assert has_check(
+        result, "PO monetary limit", "FAILED"
+    )
+
+
+def test_po_monetary_limit_exceeded_by_one_paisa(
+    invoice, setup_database
+):
+    setup_database(
+        po_total=10000000,
+        billed_amount=7000000
+    )
+
+    invoice["total_amount"] = "30000.01"
+
+    result = matching.match_invoice(invoice)
+
+    assert result["status"] == "FAILED"
+
+    check = next(
+        c for c in result["checks"]
+        if c["check"] == "PO monetary limit"
+    )
+
+    assert check["evidence"]["excess_amount_paise"] == 1
+
+
+def test_po_fully_billed(
+    invoice, setup_database
+):
+    setup_database(
+        po_total=10000000,
+        billed_amount=10000000
+    )
+
+    result = matching.match_invoice(invoice)
+
+    assert has_check(
+        result, "PO monetary limit", "FAILED"
+    )
+
+
+def test_invalid_invoice_total(
+    invoice, setup_database
+):
+    setup_database()
+
+    invoice["total_amount"] = "INVALID"
+
+    result = matching.match_invoice(invoice)
+
+    assert has_check(
+        result, "PO monetary limit", "FAILED"
+    )
+
+
+def test_missing_invoice_total(
+    invoice, setup_database
+):
+    setup_database()
+
+    invoice.pop("total_amount")
+
+    result = matching.match_invoice(invoice)
+
+    assert has_check(
+        result, "PO monetary limit", "FAILED"
+    )
+
+
+def test_negative_invoice_total(
+    invoice, setup_database
+):
+    setup_database()
+
+    invoice["total_amount"] = -1000
+
+    result = matching.match_invoice(invoice)
+
+    assert has_check(
+        result, "PO monetary limit", "FAILED"
+    )
