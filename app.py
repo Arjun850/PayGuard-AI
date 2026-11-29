@@ -1,4 +1,5 @@
 import os
+import math
 import json
 import hashlib
 import tempfile
@@ -425,6 +426,22 @@ def get_history_rows(history):
     return pd.DataFrame(rows)
 
 
+def render_plain_text(*values):
+    st.text(" ".join(str(value) for value in values))
+
+
+def render_plain_warning(*values):
+    render_plain_text("⚠ Warning:", *values)
+
+
+def render_plain_error(*values):
+    render_plain_text("❌ Error:", *values)
+
+
+def render_plain_success(*values):
+    render_plain_text("✅ Passed:", *values)
+
+
 def render_audit_trail(trail):
 
     if not trail:
@@ -458,13 +475,13 @@ def render_audit_trail(trail):
             f"{icon} {event['stage']} — {status}"
         ):
 
-            st.write(event["message"])
+            render_plain_text(event["message"])
 
-            st.caption(
+            render_plain_text(
                 f"Action: {event['action']}"
             )
 
-            st.caption(
+            render_plain_text(
                 f"Timestamp (UTC): {event['created_at']}"
             )
 
@@ -1412,12 +1429,12 @@ def render_result(result):
             result.get("decision", "ON_HOLD")
         )
 
-        st.write(
+        render_plain_text(
             "Failed stage:",
             result.get("failed_stage")
         )
 
-        st.write(
+        render_plain_text(
             "Error:",
             result.get("error")
         )
@@ -1467,7 +1484,7 @@ def render_result(result):
         language=None
     )
 
-    st.caption(
+    render_plain_text(
         f"Vendor: {invoice.get('vendor_name') or 'N/A'}"
     )
 
@@ -1541,7 +1558,7 @@ def render_result(result):
 
             for factor in factors:
 
-                st.warning(
+                render_plain_warning(
                     f"+{factor['points']} points — "
                     f"{factor['reason']}"
                 )
@@ -1561,7 +1578,7 @@ def render_result(result):
 
             st.markdown("**Financial Risk Recommendation**")
 
-            st.write(
+            render_plain_text(
                 risk.get("decision", "N/A")
             )
 
@@ -1569,7 +1586,7 @@ def render_result(result):
 
             st.markdown("**Final Payment Decision**")
 
-            st.write(decision)
+            render_plain_text(decision)
 
         st.subheader("Database Registration")
 
@@ -1579,14 +1596,14 @@ def render_result(result):
                 "Invoice registered successfully."
             )
 
-            st.caption(
+            render_plain_text(
                 f"Database Invoice ID: "
                 f"{result.get('invoice_id')}"
             )
 
         elif registration_failure:
 
-            st.error(
+            render_plain_error(
                 persistence.get(
                     "message",
                     "Invoice registration failed."
@@ -1595,7 +1612,7 @@ def render_result(result):
 
         else:
 
-            st.info(
+            render_plain_text(
                 persistence.get(
                     "message",
                     "Invoice was not registered."
@@ -1614,17 +1631,17 @@ def render_result(result):
 
             st.subheader("Vendor Information")
 
-            st.write(
+            render_plain_text(
                 "Vendor:",
                 invoice.get("vendor_name") or "N/A"
             )
 
-            st.write(
+            render_plain_text(
                 "GSTIN:",
                 invoice.get("vendor_gstin") or "N/A"
             )
 
-            st.write(
+            render_plain_text(
                 "Email:",
                 invoice.get("vendor_email") or "N/A"
             )
@@ -1633,22 +1650,22 @@ def render_result(result):
 
             st.subheader("Invoice Information")
 
-            st.write(
+            render_plain_text(
                 "Invoice Number:",
                 invoice.get("invoice_number") or "N/A"
             )
 
-            st.write(
+            render_plain_text(
                 "Invoice Date:",
                 invoice.get("invoice_date") or "N/A"
             )
 
-            st.write(
+            render_plain_text(
                 "Purchase Order:",
                 invoice.get("po_number") or "N/A"
             )
 
-            st.write(
+            render_plain_text(
                 "Payment Terms:",
                 invoice.get("payment_terms") or "N/A"
             )
@@ -1723,10 +1740,10 @@ def render_result(result):
         st.subheader("Financial Validation")
 
         for error in validation.get("errors", []):
-            st.error(error)
+            render_plain_error(error)
 
         for warning in validation.get("warnings", []):
-            st.warning(warning)
+            render_plain_warning(warning)
 
         if validation.get("status") == "PASSED":
 
@@ -1764,15 +1781,15 @@ def render_result(result):
 
             if check["status"] == "PASSED":
 
-                st.success(message)
+                render_plain_success(message)
 
             elif check["status"] == "FAILED":
 
-                st.error(message)
+                render_plain_error(message)
 
             else:
 
-                st.warning(message)
+                render_plain_warning(message)
 
         st.divider()
 
@@ -1790,11 +1807,11 @@ def render_result(result):
 
                 if match.get("severity") == "HIGH":
 
-                    st.error(match.get("message"))
+                    render_plain_error(match.get("message"))
 
                 else:
 
-                    st.warning(match.get("message"))
+                    render_plain_warning(match.get("message"))
 
         render_po_suggestions(result)
 
@@ -1851,7 +1868,7 @@ def render_result(result):
                 "The original stored report remains unchanged."
             )
 
-        st.caption(
+        render_plain_text(
             f"Generated by: "
             f"{display_resolution.get('generated_by', 'N/A')}"
         )
@@ -1872,13 +1889,13 @@ def render_result(result):
 
         st.markdown("**Executive Summary**")
 
-        st.write(
+        render_plain_text(
             display_resolution.get("summary") or "N/A"
         )
 
         st.markdown("**Root Cause**")
 
-        st.write(
+        render_plain_text(
             display_resolution.get("root_cause") or "N/A"
         )
 
@@ -1891,11 +1908,11 @@ def render_result(result):
 
         if decision == "PAYMENT_READY":
 
-            st.success(recommendation)
+            render_plain_success(recommendation)
 
         else:
 
-            st.warning(recommendation)
+            render_plain_warning(recommendation)
 
         st.markdown("**Resolution Steps**")
 
@@ -1910,7 +1927,7 @@ def render_result(result):
                 start=1
             ):
 
-                st.write(f"{index}. {step}")
+                render_plain_text(f"{index}. {step}")
 
         else:
 
@@ -1921,7 +1938,7 @@ def render_result(result):
 
         st.markdown("**Responsible Department**")
 
-        st.write(
+        render_plain_text(
             display_resolution.get(
                 "responsible_team",
                 "Accounts Payable"
@@ -2371,7 +2388,19 @@ elif page == "Process Invoice":
 
                         st.stop()
 
+                    if not document.is_pdf or document.is_repaired:
+                        st.error(
+                            "Invalid or damaged PDF document."
+                        )
+                        st.stop()
+
                     total_pages = len(document)
+
+                    if total_pages > 50:
+                        st.error(
+                            "PDF exceeds the 50-page limit."
+                        )
+                        st.stop()
 
                     if total_pages == 0:
 
@@ -2402,8 +2431,24 @@ elif page == "Process Invoice":
                         int(selected_page) - 1
                     ]
 
+                    width = pdf_page.rect.width
+                    height = pdf_page.rect.height
+
+                    if (
+                        not math.isfinite(width)
+                        or not math.isfinite(height)
+                        or min(width, height) <= 0
+                    ):
+                        st.error("Invalid PDF page dimensions.")
+                        st.stop()
+
+                    scale = min(
+                        1.3,
+                        1800 / max(width, height)
+                    )
+
                     pixmap = pdf_page.get_pixmap(
-                        matrix=pymupdf.Matrix(1.3, 1.3)
+                        matrix=pymupdf.Matrix(scale, scale)
                     )
 
                     st.image(
@@ -2424,7 +2469,7 @@ elif page == "Process Invoice":
 
             st.subheader("Document Information")
 
-            st.write(
+            render_plain_text(
                 "Filename:",
                 uploaded_file.name
             )

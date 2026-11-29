@@ -9,7 +9,7 @@ An AI-assisted financial verification and invoice risk assessment system designe
 ![Streamlit](https://img.shields.io/badge/Streamlit-Frontend-red)
 ![Gemini](https://img.shields.io/badge/Google-Gemini_AI-blue)
 ![Database](https://img.shields.io/badge/Database-SQLite-green)
-![Tests](https://img.shields.io/badge/Tests-78_Passed-brightgreen)
+![Tests](https://img.shields.io/badge/Tests-419_Passed-brightgreen)
 ![Version](https://img.shields.io/badge/Version-1.0.0-orange)
 
 ---
@@ -105,11 +105,32 @@ The system checks vendor identity, ordered quantities, received quantities, prev
 - Detailed verification reports.
 - CSV and JSON exports.
 
+
+### Advanced Document Processing
+
+- Machine-readable and image-only invoice extraction.
+- Multipage invoice support.
+- Gemini Vision for scanned documents.
+- Text grounding for critical extracted fields.
+- Financial source verification.
+- Document prompt injection safeguards.
+
+### Business Intelligence
+
+- Ranked purchase order suggestions.
+- Modified duplicate comparison.
+- Visual three-way matching.
+- Deduplicated financial exposure reporting.
+- Verified supplier communication drafts.
+- Live processing stages and execution timings.
+- Interrupted-run recovery.
+- Corrected submission tracking.
+
 ## 4. System Architecture
 
 ```mermaid
 flowchart TD
-    A[Invoice PDF Upload] --> B[PDF Text Extraction]
+    A[Invoice PDF Upload] --> B[PDF Text or Vision Processing]
     B --> C[Gemini AI Extraction]
     C --> D[Financial Validation]
     D --> E[Three-Way Matching]
@@ -245,92 +266,43 @@ PayGuard-AI/
 
 ### Prerequisites
 
-- Python 3.13 recommended
-- pip
-- Google Gemini API key
-- Internet connection for AI-powered processing
+- Python 3.13
+- macOS or Linux
+- Google Gemini API access
 
-### Step 1: Open the Project
+### Local setup
 
-```bash
-cd PayGuard-AI
-```
+    python3 -m venv .venv
+    source .venv/bin/activate
+    python -m pip install -r requirements.txt
+    cp .env.example .env
 
-### Step 2: Create a Virtual Environment
+Configure the private .env file:
 
-```bash
-python3 -m venv .venv
-```
+    APP_ENV=development
+    DEMO_MODE=true
+    DEMO_RESET_ENABLED=false
+    GEMINI_API_KEY=your_private_api_key
+    GEMINI_MODEL=gemini-3.5-flash-lite
+    ACCESS_PASSCODE=your_strong_private_passcode
+    GEMINI_REQUEST_LIMIT=100
+    MAX_UPLOAD_MB=5
+    DEFAULT_CURRENCY=INR
 
-Activate on macOS or Linux:
+Use a strong passcode of at least 16 characters.
+Configure fallback models available to your API account.
 
-```bash
-source .venv/bin/activate
-```
+Leave DATABASE_URL unset for the isolated demo database.
+Synthetic master data is initialized automatically.
 
-Activate on Windows:
+### Launch
 
-```bash
-.venv\Scripts\activate
-```
+    python -m streamlit run app.py
 
-### Step 3: Install Dependencies
+Open http://localhost:8501 and enter your passcode.
 
-```bash
-pip install -r requirements.txt
-```
-
-### Step 4: Configure Environment Variables
-
-Create a local environment configuration file:
-
-```bash
-cp .env.example .env
-```
-
-Configure the following variables:
-
-```env
-APP_NAME="PayGuard AI"
-APP_ENV=development
-DATABASE_URL=sqlite:///database/payguard.db
-GEMINI_API_KEY=your_api_key_here
-GEMINI_MODEL=gemini-3.5-flash-lite
-DEFAULT_CURRENCY=INR
-MAX_UPLOAD_MB=20
-```
-
-Use a Gemini model available to your API account.
-
-Never commit the `.env` file or expose API credentials publicly.
-
-### Step 5: Initialize the Database
-
-```bash
-python -c "from backend.database import init_db; init_db()"
-```
-
-### Step 6: Populate Demonstration Data
-
-```bash
-python -m backend.seed_data
-```
-
-### Step 7: Generate Sample Invoices
-
-```bash
-python -m backend.generate_invoices
-```
-
-### Step 8: Launch the Application
-
-```bash
-streamlit run app.py
-```
-
-Open the application at:
-
-http://localhost:8501
+Never commit private credentials or database files.
+The repository includes all 15 sample invoices.
 
 ## 11. Application Workflow
 
@@ -347,94 +319,167 @@ http://localhost:8501
 
 ## 12. Demonstration Scenarios
 
-The project includes ten synthetic invoice documents.
-
-| Sample Invoice | Demonstration Scenario |
+| Sample | Scenario |
 |---|---|
-| 01_genuine_invoice.pdf | Genuine invoice |
-| 02_duplicate_invoice.pdf | Duplicate invoice |
-| 03_overbilling.pdf | Excessive billed quantity |
-| 04_partial_delivery.pdf | Insufficient received quantity |
-| 05_missing_po.pdf | Missing purchase order |
-| 06_changed_bank.pdf | Bank account discrepancy |
-| 07_incorrect_tax.pdf | Incorrect tax calculation |
-| 08_unknown_vendor.pdf | Unregistered vendor |
-| 09_valid_partial_invoice.pdf | Valid partial billing |
-| 10_no_goods_received.pdf | No available received goods |
+| 01 | Genuine invoice |
+| 02 | Confirmed duplicate |
+| 03 | Overbilling |
+| 04 | Partial delivery |
+| 05 | Missing purchase order |
+| 06 | Changed bank details |
+| 07 | Incorrect tax |
+| 08 | Unknown vendor |
+| 09 | Valid partial invoice |
+| 10 | No goods received |
+| 11 | Image-only scanned invoice |
+| 12 | Alternative multipage layout |
+| 13 | Bundled financial information |
+| 14 | Document prompt injection |
+| 15 | Modified duplicate invoice |
 
-For duplicate detection, process the genuine invoice before its duplicate.
+### Verified live sequence
 
-Demonstration outcomes depend on the current database state. Previously registered invoices affect duplicate detection and remaining billable quantities.
+| Invoice | Observed decision |
+|---|---|
+| 01 | PAYMENT_READY |
+| 06 | BLOCKED |
+| 04 | MANUAL_REVIEW |
+| 11 | MANUAL_REVIEW |
+| 02 | BLOCKED |
 
-All sample invoices contain synthetic demonstration data.
+All five scenarios passed using real Gemini processing
+and a fresh isolated database. Only invoice 01 registered.
+
+Process invoice 01 before 02 and 15 for duplicate testing.
+Outcomes depend on database state and remaining balances.
+All sample documents contain synthetic data.
 
 ## 13. Automated Testing
 
-The project includes automated unit and integration tests.
+Latest verified baseline: **419 passed, 0 failed**.
 
-| Test Module | Tests Passed |
-|---|---:|
-| Database | 6 |
-| Financial Validation | 8 |
-| Three-Way Matching | 12 |
-| Duplicate Detection | 9 |
-| Risk Engine | 18 |
-| Exception Handler | 12 |
-| Processing Pipeline | 13 |
-| **Total** | **78** |
+The clean Git checkout also passed all 419 tests using
+the installed development dependencies.
 
-Install development dependencies and run the complete test suite:
+Coverage includes:
 
-```bash
-pip install -r requirements-dev.txt
-```
+- Exact financial arithmetic and tolerance boundaries
+- Cumulative purchase order and receipt limits
+- Concurrent duplicate registration prevention
+- Corrected and repeated submissions
+- Database migrations and interrupted-run recovery
+- Scanned and multipage invoices
+- Extraction grounding and financial provenance
+- AI timeouts, retries and fallback behavior
+- Modified duplicate detection
+- Ranked purchase order suggestions
+- Financial exposure reporting
+- Supplier communication safety
+- Invalid PDF and upload-size rejection
+- Progressive authentication lockout
+- Concurrent API request-budget enforcement
 
-```bash
-python -m pytest tests/ -v
-```
+Run tests:
 
-The recorded development test run completed with 78 passing tests and no test failures.
+    python -m pip install -r requirements-dev.txt
+    python -m pytest -q
 
-External AI responses are mocked in relevant automated tests. Live AI behavior is evaluated separately through manual demonstration scenarios.
+External AI responses are mocked in relevant tests.
+Real Gemini integration is verified separately.
 
 ## 14. Security and Responsible AI
 
-PayGuard AI follows a human-in-the-loop decision-support approach.
+### Application access
 
-- AI-generated recommendations cannot override deterministic payment decisions.
-- Critical financial exceptions prevent payment-ready recommendations.
-- Invoice registration failures prevent payment-ready outcomes.
-- API credentials are managed through environment variables.
-- Invoice text is treated as untrusted input.
-- Financial verification evidence is recorded in audit logs.
-- Human approval is required before actual payments.
-- Only authorized documents should be uploaded.
-- Invoice text is transmitted to Google Gemini for AI processing.
+- Shared passcode authentication.
+- Missing passcode configuration denies access.
+- Authentication before dashboard initialization.
+- Constant-time passcode comparison.
+- Process-wide progressive lockout.
+- Live countdown and progress bar.
+
+| Round | Incorrect attempts | Lockout |
+|---|---:|---:|
+| First | 5 | 60 seconds |
+| Second | 3 | 120 seconds |
+| Third | 2 | 180 seconds |
+| Fourth onwards | 2 | 300 seconds |
+
+Successful login or 15 minutes without failed attempts
+resets escalation.
+
+### API and document protection
+
+- Default 100 API requests per rolling 24 hours per process.
+- Retries and fallbacks count towards the request budget.
+- Request timeouts and bounded retries.
+- Environment-based credentials.
+- Default maximum PDF upload size of 5 MiB.
+- Invalid and encrypted PDF rejection.
+- Maximum 50 PDF pages and five vision-processing pages.
+- Invoice contents treated as untrusted input.
+
+### Financial safeguards
+
+Monetary calculations use Decimal and integer paise.
+
+| Arithmetic discrepancy | Classification |
+|---|---|
+| Up to INR 0.05 | PASS |
+| Above INR 0.05 through INR 1.00 | WARNING |
+| Above INR 1.00 through INR 5.00 | MANUAL_REVIEW |
+| Above INR 5.00 | ON_HOLD |
+
+Cumulative absolute line discrepancies are considered.
+WARNING requires manual review.
+
+Tolerance cannot override other financial safeguards.
+Exact accounting reconciliation and transactional
+revalidation are required before registration.
+
+AI cannot override deterministic financial decisions.
+Image-only invoices require independent human review.
+Supplier emails are editable drafts and are never sent
+automatically.
+
+PAYMENT_READY is not an executed payment or human approval.
+Document contents are transmitted to Google Gemini.
+Use synthetic or explicitly authorized documents only.
 
 ## 15. Current Limitations
 
-- The application is an educational prototype.
-- Scanned image-only invoices may require OCR, which is not currently implemented.
-- AI extraction accuracy depends on document quality and model behavior.
-- Gemini API availability and usage limits may affect processing.
-- Financial validation uses simplified demonstration tax rules.
-- SQLite is used for local demonstration rather than enterprise-scale deployment.
-- Risk scores are rule-based and are not fraud probabilities.
-- The application does not execute actual financial transactions.
-- Production deployment would require additional authentication, authorization, security, privacy, and concurrency controls.
+- Business-oriented demonstration, not a certified
+  production financial system.
+- AI extraction accuracy depends on document quality.
+- Credit notes, discounts and zero-value invoices are
+  unsupported for automatic payment registration.
+- Simplified tax rules.
+- Heuristic modified duplicate detection.
+- Shared passcode, not individual identity management.
+- Lockout and API counters reset on server restart.
+- Shared lockout can affect legitimate users.
+- Request budget is not a monetary spending cap.
+- SQLite targets demonstration workloads.
+- Cloud-local storage may be lost during restarts.
+- File locking targets macOS and Linux.
+- Audit logs are not independently tamper-proof.
+- No actual payment execution.
+- No automatic email sending.
+- Production security and real-data validation are required
+  before processing confidential business data.
 
 ## 16. Future Enhancements
 
-- OCR support for scanned invoices.
-- Role-based authentication.
-- Enterprise ERP integration.
-- Multi-user approval workflows.
-- Advanced anomaly detection.
-- Machine learning-based risk assessment.
-- Multi-currency support.
-- Enhanced reporting and analytics.
-- PostgreSQL database migration.
-- Email and notification integration.
+- Vendor master management.
+- Purchase order management.
+- Goods receipt management.
+- Validated business data imports.
+- Individual accounts and role-based permissions.
+- Human review and approval workflows.
+- Persistent production database and encrypted backups.
+- Persistent API usage tracking.
+- ERP and accounting integrations.
+- Independent security and accuracy testing.
 
 ## 17. Conclusion
 
@@ -446,4 +491,4 @@ By integrating invoice extraction, financial validation, three-way matching, dup
 
 **PayGuard AI — Financial Intelligence. Risk Prevention.**
 
-Version 1.0.0 | Educational Prototype
+Version 1.0.0 | Business-Oriented Demonstration
