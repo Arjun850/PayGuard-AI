@@ -41,30 +41,50 @@ def session_authorized(token, secret):
 
 class AccessGate:
 
-    def __init__(
-        self,
-        max_attempts=5,
-        lockout_seconds=120,
-        clock=time.monotonic,
-    ):
-        self.max_attempts = max_attempts
-        self.lockout_seconds = lockout_seconds
+    POLICY = (
+        (5, 60),
+        (3, 120),
+        (2, 180),
+        (2, 300),
+    )
+
+    RESET_AFTER_SECONDS = 900
+
+    def __init__(self, clock=time.monotonic):
+
         self.clock = clock
-
         self._lock = threading.Lock()
-        self._failures = 0
-        self._locked_until = 0
 
-    def remaining_lockout(self):
+        self._failures = 0
+        self._level = 0
+        self._locked_until = 0
+        self._active_duration = 0
+        self._last_failure = None
+
+    def _reset(self):
+
+        self._failures = 0
+        self._level = 0
+        self._locked_until = 0
+        self._active_duration = 0
+        self._last_failure = None
+
+    def lockout_snapshot(self):
 
         with self._lock:
 
-            return max(
+            remaining = max(
                 0,
                 math.ceil(
                     self._locked_until - self.clock()
                 ),
             )
+
+            return remaining, self._active_duration
+
+    def remaining_lockout(self):
+
+        return self.lockout_snapshot()[0]
 
     def authenticate(self, supplied, secret):
 
@@ -78,6 +98,13 @@ class AccessGate:
             if now < self._locked_until:
                 return "LOCKED"
 
+            if (
+                self._last_failure is not None
+                and now - self._last_failure
+                >= self.RESET_AFTER_SECONDS
+            ):
+                self._reset()
+
             correct = (
                 isinstance(supplied, str)
                 and len(supplied) <= 128
@@ -89,19 +116,26 @@ class AccessGate:
 
             if correct:
 
-                self._failures = 0
-                self._locked_until = 0
+                self._reset()
 
                 return "AUTHORIZED"
 
             self._failures += 1
+            self._last_failure = now
 
-            if self._failures >= self.max_attempts:
+            max_attempts, duration = self.POLICY[
+                self._level
+            ]
+
+            if self._failures >= max_attempts:
 
                 self._failures = 0
+                self._active_duration = duration
+                self._locked_until = now + duration
 
-                self._locked_until = (
-                    now + self.lockout_seconds
+                self._level = min(
+                    self._level + 1,
+                    len(self.POLICY) - 1,
                 )
 
                 return "LOCKED"
@@ -109,5 +143,5 @@ class AccessGate:
             return "DENIED"
 
 
-# Shared across Streamlit sessions within one server process.
+# Shared across Streamlit sessions.
 ACCESS_GATE = AccessGate()

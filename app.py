@@ -53,6 +53,40 @@ from backend.access_control import (
 )
 
 
+@st.fragment(run_every=1)
+def render_lockout_countdown():
+
+    remaining, duration = ACCESS_GATE.lockout_snapshot()
+
+    if remaining <= 0:
+        st.rerun()
+
+    minutes, seconds = divmod(remaining, 60)
+
+    st.warning(
+        "Too many incorrect attempts. "
+        "Application access temporarily locked."
+    )
+
+    st.metric(
+        "Try again in",
+        f"{minutes:02d}:{seconds:02d}"
+    )
+
+
+    elapsed = max(
+        0.0,
+        min(1.0, 1 - remaining / duration)
+    )
+
+    st.progress(elapsed)
+
+    st.caption(
+        "The login form will automatically return "
+        "when the security lockout expires."
+    )
+
+
 def require_application_access():
 
     secret = os.getenv("ACCESS_PASSCODE", "")
@@ -86,12 +120,7 @@ def require_application_access():
 
     if remaining:
 
-        st.warning(
-            f"Too many incorrect attempts. "
-            f"Try again in approximately {remaining} seconds."
-        )
-
-        st.button("Check again")
+        render_lockout_countdown()
 
         st.stop()
 
@@ -127,10 +156,7 @@ def require_application_access():
 
         elif outcome == "LOCKED":
 
-            st.error(
-                "Too many incorrect attempts. "
-                "Access temporarily locked."
-            )
+            st.rerun()
 
         else:
 
