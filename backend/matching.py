@@ -7,6 +7,7 @@ from collections import defaultdict
 from sqlalchemy import select, func
 
 from backend.database import get_db
+from backend.po_suggestions import suggest_purchase_orders
 from backend.financial import (
     to_decimal,
     to_paise as money_to_paise,
@@ -37,6 +38,8 @@ def to_paise(value):
 def match_invoice(invoice, session=None):
     checks = []
     matched_items = []
+    three_way_lines = []
+    po_suggestions = []
 
     vendor_id = None
     po_id = None
@@ -76,7 +79,9 @@ def match_invoice(invoice, session=None):
             "failed_checks": failed,
             "warning_checks": warnings,
             "checks": checks,
-            "matched_items": matched_items
+            "matched_items": matched_items,
+            "three_way_lines": three_way_lines,
+            "po_suggestions": po_suggestions
         }
 
     with (
@@ -191,6 +196,12 @@ def match_invoice(invoice, session=None):
                 code='MISSING_PO'
             )
 
+            po_suggestions = suggest_purchase_orders(
+                invoice,
+                vendor_id,
+                db,
+            )
+
             return build_result()
 
         po = db.scalar(
@@ -206,6 +217,12 @@ def match_invoice(invoice, session=None):
                 "Purchase order not found.",
                 {"po_number": po_number},
                 code='PO_NOT_FOUND'
+            )
+
+            po_suggestions = suggest_purchase_orders(
+                invoice,
+                vendor_id,
+                db,
             )
 
             return build_result()
@@ -535,6 +552,53 @@ def match_invoice(invoice, session=None):
                 "remaining_ordered": remaining_ordered,
                 "remaining_received": remaining_received
             }
+
+            invoice_prices = sorted({
+                item["unit_price_paise"]
+                for item in matched_items
+                if item["po_item_id"] == po_item.id
+            })
+
+            shortage = max(
+                0, requested - remaining_received
+            )
+
+            three_way_lines.append({
+                "item_code": po_item.item_code,
+                "description": getattr(
+                    po_item, "description", None
+                ) or po_item.item_code,
+                "currency": po.currency,
+                "ordered_quantity": po_item.quantity,
+                "received_quantity": received,
+                "previously_billed": previously_billed,
+                "invoice_quantity": requested,
+                "remaining_ordered": remaining_ordered,
+                "remaining_received": remaining_received,
+                "projected_billed": previously_billed + requested,
+                "shortage_quantity": shortage,
+                "excess_order_quantity": max(
+                    0, requested - remaining_ordered
+                ),
+                "shortage_value_paise": (
+                    shortage * po_item.unit_price
+                ),
+                "po_unit_price_paise": po_item.unit_price,
+                "invoice_unit_prices_paise": invoice_prices,
+                "price_matches": all(
+                    price == po_item.unit_price
+                    for price in invoice_prices
+                ),
+                "quantity_status": (
+                    "ORDER_LIMIT_EXCEEDED"
+                    if requested > remaining_ordered
+                    else "NO_GOODS_RECEIVED"
+                    if remaining_received == 0
+                    else "PARTIAL_DELIVERY"
+                    if shortage > 0
+                    else "MATCHED"
+                ),
+            })
 
             if requested > remaining_ordered:
                 add_check(

@@ -645,6 +645,631 @@ def render_stage_timings(result):
         )
 
 
+def render_financial_exposure(history):
+
+    from backend.exposure import calculate_exposure
+
+    exposure = calculate_exposure(history)
+
+    st.subheader("Financial Exposure Overview")
+
+    st.caption(
+        "Deduplicated reported invoice amounts within the available "
+        "processing history. These are payment recommendations, "
+        "not actual cash flows, confirmed liabilities or realized savings."
+    )
+
+    currencies = exposure["currencies"]
+
+    if not currencies:
+
+        st.info(
+            "No valid invoice amounts available for financial exposure."
+        )
+
+        excluded = exposure["excluded"]
+
+        if excluded["invalid_amount_or_currency"]:
+            st.warning(
+                "Some invoice amounts could not be measured."
+            )
+
+        return
+
+    for currency, summary in sorted(currencies.items()):
+
+        st.markdown(f"#### {currency} Exposure")
+
+        amounts = summary["decision_amounts_paise"]
+        counts = summary["decision_counts"]
+
+        def money(paise):
+
+            whole, fraction = divmod(paise, 100)
+
+            symbol = "₹" if currency == "INR" else currency + " "
+
+            return f"{symbol}{whole:,}.{fraction:02d}"
+
+        col1, col2, col3, col4 = st.columns(4)
+
+        col1.metric(
+            "Payment Ready",
+            money(amounts["PAYMENT_READY"]),
+        )
+
+        col2.metric(
+            "Blocked Exposure",
+            money(amounts["BLOCKED"]),
+        )
+
+        col3.metric(
+            "Manual Review",
+            money(amounts["MANUAL_REVIEW"]),
+        )
+
+        col4.metric(
+            "On Hold",
+            money(amounts["ON_HOLD"]),
+        )
+
+        chart_data = pd.DataFrame([
+            {
+                "Decision": decision,
+                "Amount": amount / 100,
+                "Invoices": counts[decision],
+            }
+            for decision, amount in amounts.items()
+        ])
+
+        figure = px.bar(
+            chart_data,
+            x="Decision",
+            y="Amount",
+            color="Decision",
+            color_discrete_map=DECISION_COLORS,
+            hover_data=["Invoices"],
+            text_auto=".3s",
+        )
+
+        figure.update_layout(
+            template="plotly_dark",
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            height=330,
+            showlegend=False,
+            yaxis_title=f"Reported Amount ({currency})",
+        )
+
+        st.plotly_chart(
+            figure,
+            width="stretch",
+        )
+
+        st.markdown("**Additional Exposure Indicators**")
+
+        a, b, c = st.columns(3)
+
+        a.metric(
+            "Confirmed Duplicate Attempts",
+            money(summary[
+                "confirmed_duplicate_exposure_paise"
+            ]),
+        )
+
+        b.metric(
+            "Potential Duplicate Exposure",
+            money(summary[
+                "potential_duplicate_exposure_paise"
+            ]),
+        )
+
+        c.metric(
+            "Unreceived Goods Value",
+            money(summary[
+                "unreceived_goods_value_paise"
+            ]),
+        )
+
+        st.caption(
+            "Confirmed duplicate attempts are excluded from the main "
+            "decision totals. Potential duplicate exposure is a subset "
+            "of those totals. Unreceived goods are valued before tax "
+            "using available three-way matching evidence. "
+            "These indicators must not be added together."
+        )
+
+    with st.expander("Financial Exposure Methodology"):
+
+        st.write(
+            "Registered invoices take priority over repeated "
+            "unregistered submissions. Otherwise the latest "
+            "eligible submission for an invoice identity is used."
+        )
+
+        st.caption(
+            "Unverified vendor identities may be grouped by file hash. "
+            "Different files from an unknown vendor may therefore "
+            "represent the same underlying invoice. Historical "
+            "records without sufficient evidence are excluded."
+        )
+
+        st.dataframe(
+            [
+                {
+                    "Exclusion Reason": key.replace("_", " ").title(),
+                    "Records": value,
+                }
+                for key, value in exposure["excluded"].items()
+            ],
+            hide_index=True,
+            width="stretch",
+        )
+
+        st.caption(
+            "Coverage: latest "
+            + str(exposure["history_records"])
+            + " available processing records."
+        )
+
+
+def render_modified_duplicate_evidence(result):
+
+    duplicate = (
+        result.get("duplicate")
+        or result.get("duplicate_detection")
+        or {}
+    )
+
+    matches = [
+        match
+        for match in duplicate.get("matches", [])
+        if match.get("type") == "MODIFIED_INVOICE"
+    ]
+
+    if not matches:
+        return
+
+    st.markdown("### Modified Duplicate Detection")
+
+    st.warning(
+        "Potential duplicate identified. Similar invoices "
+        "require human verification before payment."
+    )
+
+    for match in matches:
+
+        evidence = match.get("evidence") or {}
+
+        with st.expander(
+            "Similar invoice: "
+            + str(match.get("existing_invoice_number")),
+            expanded=True,
+        ):
+
+            col1, col2 = st.columns(2)
+
+            col1.metric(
+                "Description Similarity",
+                f"{evidence.get('description_similarity', 0)}/100",
+            )
+
+            currency = (
+                result.get("invoice") or {}
+            ).get("currency", "INR")
+
+            col2.metric(
+                "Amount Difference",
+                format_money(
+                    evidence.get("amount_difference_paise", 0) / 100,
+                    currency,
+                ),
+            )
+
+            st.dataframe(
+                [
+                    {
+                        "Field": "Invoice Number",
+                        "Previous Invoice": match.get(
+                            "existing_invoice_number"
+                        ),
+                        "Current Invoice": (
+                            result.get("invoice") or {}
+                        ).get("invoice_number"),
+                    },
+                    {
+                        "Field": "Invoice Date",
+                        "Previous Invoice": evidence.get(
+                            "previous_invoice_date"
+                        ),
+                        "Current Invoice": evidence.get(
+                            "current_invoice_date"
+                        ),
+                    },
+                    {
+                        "Field": "Total Amount",
+                        "Previous Invoice": format_money(
+                            evidence.get("previous_total_paise", 0) / 100,
+                            currency,
+                        ),
+                        "Current Invoice": format_money(
+                            evidence.get("current_total_paise", 0) / 100,
+                            currency,
+                        ),
+                    },
+                ],
+                hide_index=True,
+                use_container_width=True,
+            )
+
+            st.caption(
+                "Same vendor, purchase order and currency. "
+                "Potential duplicate is not proof of fraud. "
+                "Legitimate split invoices may also be similar."
+            )
+
+
+def render_three_way_matching(result):
+
+    import plotly.graph_objects as go
+
+    matching = result.get("matching") or {}
+
+    lines = matching.get("three_way_lines") or []
+
+    if not lines:
+        return
+
+    st.markdown("### Visual Three-Way Matching")
+
+    st.caption(
+        "Financial evidence captured during invoice verification. "
+        "Balances reflect the position before the current invoice "
+        "was registered. Only identified, numerically valid items "
+        "are displayed."
+    )
+
+    for line in lines:
+
+        currency = line.get("currency", "INR")
+
+        with st.expander(
+            f"{line['item_code']} - {line['description']}",
+            expanded=True,
+        ):
+
+            fig = go.Figure()
+
+            fig.add_trace(go.Bar(
+                x=[
+                    "PO Ordered",
+                    "Goods Received",
+                    "Previously Billed",
+                    "Current Invoice",
+                    "Available Received",
+                ],
+                y=[
+                    line["ordered_quantity"],
+                    line["received_quantity"],
+                    line["previously_billed"],
+                    line["invoice_quantity"],
+                    line["remaining_received"],
+                ],
+                marker_color=[
+                    "#3b82f6",
+                    "#22c55e",
+                    "#94a3b8",
+                    "#f59e0b",
+                    "#14b8a6",
+                ],
+                text=[
+                    line["ordered_quantity"],
+                    line["received_quantity"],
+                    line["previously_billed"],
+                    line["invoice_quantity"],
+                    line["remaining_received"],
+                ],
+                textposition="auto",
+            ))
+
+            fig.update_layout(
+                template="plotly_dark",
+                height=330,
+                yaxis_title="Quantity (units)",
+                showlegend=False,
+                margin=dict(l=20, r=20, t=25, b=25),
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+            )
+
+            st.plotly_chart(
+                fig,
+                use_container_width=True,
+            )
+
+            col1, col2, col3 = st.columns(3)
+
+            col1.metric(
+                "Remaining Ordered",
+                line["remaining_ordered"],
+            )
+
+            col2.metric(
+                "Available Received",
+                line["remaining_received"],
+            )
+
+            col3.metric(
+                "Quantity Shortage",
+                line["shortage_quantity"],
+            )
+
+            st.dataframe(
+                [
+                    {
+                        "Comparison": "PO Unit Price",
+                        "Value": format_money(
+                            line["po_unit_price_paise"] / 100,
+                            currency,
+                        ),
+                    },
+                    {
+                        "Comparison": "Invoice Unit Price(s)",
+                        "Value": ", ".join(
+                            format_money(price / 100, currency)
+                            for price in
+                            line["invoice_unit_prices_paise"]
+                        ),
+                    },
+                    {
+                        "Comparison": "Projected Total Billed",
+                        "Value": str(line["projected_billed"]),
+                    },
+                    {
+                        "Comparison": "Quantity Status",
+                        "Value": line["quantity_status"],
+                    },
+                ],
+                hide_index=True,
+                use_container_width=True,
+            )
+
+            if line["shortage_quantity"] > 0:
+
+                shortage_value = format_money(
+                    line["shortage_value_paise"] / 100,
+                    currency,
+                )
+
+                st.warning(
+                    f"{line['shortage_quantity']} units exceed "
+                    f"available received goods. Shortage value "
+                    f"before tax: {shortage_value}."
+                )
+
+            if line["excess_order_quantity"] > 0:
+
+                st.error(
+                    "Invoice exceeds remaining ordered quantity "
+                    f"by {line['excess_order_quantity']} units."
+                )
+
+            if not line["price_matches"]:
+
+                st.error(
+                    "Invoice unit price differs from PO price."
+                )
+
+            if (
+                line["quantity_status"] == "MATCHED"
+                and line["price_matches"]
+            ):
+
+                st.success(
+                    "Quantity and unit price checks match."
+                )
+
+
+def render_supplier_email(result):
+
+    from backend.supplier_email import build_supplier_draft
+
+    if result.get("decision") not in (
+        "MANUAL_REVIEW", "ON_HOLD", "BLOCKED"
+    ):
+        return
+
+    draft = build_supplier_draft(result)
+
+    with st.expander("Supplier Communication Draft"):
+
+        if draft is None:
+
+            st.info(
+                "A supplier email cannot be prepared because "
+                "a verified active vendor contact is unavailable."
+            )
+
+            return
+
+        st.warning(
+            "Draft only. Review the recipient and message "
+            "before sending through your approved email channel."
+        )
+
+        st.caption(
+            "Recipient obtained from the current registered vendor "
+            "master, not the uploaded invoice."
+        )
+
+        st.write("**To:**", draft["recipient"])
+
+        run_id = str(result.get("run_id", "current"))
+
+        subject = st.text_input(
+            "Subject",
+            value=draft["subject"],
+            key=f"supplier_subject_{run_id}",
+        )
+
+        body = st.text_area(
+            "Email Draft",
+            value=draft["body"],
+            height=300,
+            key=f"supplier_body_{run_id}",
+        )
+
+        message = (
+            f"To: {draft['recipient']}\n"
+            f"Subject: {subject}\n\n"
+            f"{body}"
+        )
+
+        st.download_button(
+            "Download Email Draft",
+            data=message,
+            file_name="supplier_email_draft.txt",
+            mime="text/plain",
+            key=f"supplier_download_{run_id}",
+        )
+
+        st.caption(
+            "No email has been sent. "
+            "The payment decision remains unchanged."
+        )
+
+
+def render_po_suggestions(result):
+
+    render_three_way_matching(result)
+
+    render_modified_duplicate_evidence(result)
+
+    matching = result.get("matching") or {}
+
+    suggestions = matching.get("po_suggestions") or []
+
+    missing_po = any(
+        check.get("code") in ("MISSING_PO", "PO_NOT_FOUND")
+        for check in matching.get("checks", [])
+    )
+
+    if not missing_po:
+        return
+
+    st.markdown("### Intelligent PO Suggestions")
+
+    st.caption(
+        "Ranked purchase orders for the verified vendor. "
+        "Suggestions are advisory and do not authorize payment."
+    )
+
+    if not suggestions:
+
+        st.info(
+            "No suitable open purchase orders were found."
+        )
+
+        return
+
+    st.warning(
+        "Human confirmation required. No purchase order "
+        "has been automatically assigned."
+    )
+
+    for rank, suggestion in enumerate(suggestions, start=1):
+
+        score = suggestion["match_score"]
+
+        with st.expander(
+            f"#{rank} - {suggestion['po_number']} | "
+            f"Match score: {score}/100",
+            expanded=(rank == 1),
+        ):
+
+            col1, col2, col3 = st.columns(3)
+
+            col1.metric(
+                "Match Score",
+                f"{score}/100",
+            )
+
+            col2.metric(
+                "Matched Lines",
+                f"{suggestion['matched_lines']}/"
+                f"{suggestion['total_lines']}",
+            )
+
+            col3.metric(
+                "Remaining PO Balance",
+                format_money(
+                    suggestion["remaining_balance_paise"] / 100,
+                    suggestion["currency"],
+                ),
+            )
+
+            st.progress(score / 100)
+
+            st.dataframe(
+                [
+                    {
+                        "Criterion": key.replace("_", " ").title(),
+                        "Points": value,
+                    }
+                    for key, value in
+                    suggestion["score_breakdown"].items()
+                ],
+                hide_index=True,
+                use_container_width=True,
+            )
+
+            st.markdown("**Availability Checks**")
+
+            checks = {
+                "Ordered quantity": suggestion[
+                    "ordered_quantity_sufficient"
+                ],
+                "Received quantity": suggestion[
+                    "received_quantity_sufficient"
+                ],
+                "Monetary balance": suggestion[
+                    "balance_sufficient"
+                ],
+            }
+
+            for label, passed in checks.items():
+
+                if passed:
+                    st.success(f"{label}: Sufficient")
+                else:
+                    st.warning(f"{label}: Insufficient or unverified")
+
+            if suggestion.get("line_evidence"):
+
+                st.markdown("**Item Matching Evidence**")
+
+                st.dataframe(
+                    suggestion["line_evidence"],
+                    hide_index=True,
+                    use_container_width=True,
+                )
+
+            if suggestion.get("quantity_evidence"):
+
+                st.markdown("**Quantity Evidence**")
+
+                st.dataframe(
+                    suggestion["quantity_evidence"],
+                    hide_index=True,
+                    use_container_width=True,
+                )
+
+            st.caption(
+                "Match score is a rule-based ranking, "
+                "not an AI confidence probability."
+            )
+
+
 def render_result(result):
 
     st.divider()
@@ -1042,6 +1667,10 @@ def render_result(result):
                 else:
 
                     st.warning(match.get("message"))
+
+        render_po_suggestions(result)
+
+        render_supplier_email(result)
 
     # --------------------------------------------------
     # AI EXCEPTION RESOLUTION
@@ -1492,6 +2121,10 @@ if page == "Overview":
             st.info(
                 "No risk assessment data available."
             )
+
+    st.divider()
+
+    render_financial_exposure(history)
 
     st.divider()
 
