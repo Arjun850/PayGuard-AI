@@ -56,3 +56,20 @@ def test_goods_receipt_data():
         ).scalar()
 
         assert count >= 7
+
+
+# Isolate database tests from local application data.
+import pytest
+
+from tests.test_seeding import temporary_db
+from backend.seed_data import seed_database
+
+
+@pytest.fixture(autouse=True)
+def isolated_seeded_database(temporary_db):
+
+    result = seed_database()
+
+    assert result["status"] == "SEEDED"
+
+    yield

@@ -255,3 +255,78 @@ def test_unexpected_error_stops_safely(mock_gemini):
         service.generate_json("Test")
 
     assert client.models.generate_content.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "error_name,expected_reason",
+    [
+        ("ReadTimeout", "TIMEOUT"),
+        ("ConnectTimeout", "TIMEOUT"),
+        ("ConnectError", "CONNECTION_ERROR"),
+    ],
+)
+def test_sdk_transport_error_classification(
+    error_name, expected_reason
+):
+    import httpx2
+    from backend.gemini_service import classify_error
+
+    error = getattr(httpx2, error_name)(
+        "Simulated SDK network failure"
+    )
+
+    assert classify_error(error) == (
+        "RETRY", expected_reason
+    )
+
+
+def test_sdk_timeout_activates_model_fallback(monkeypatch):
+    import httpx2
+    from unittest.mock import MagicMock
+    from backend import gemini_service
+
+    monkeypatch.setenv(
+        "GEMINI_API_KEY", "synthetic-test-key"
+    )
+    monkeypatch.setenv(
+        "GEMINI_MODEL", "test-primary"
+    )
+    monkeypatch.setenv(
+        "GEMINI_FALLBACK_MODEL", "test-fallback"
+    )
+    monkeypatch.setenv(
+        "GEMINI_SECONDARY_FALLBACK_MODEL", ""
+    )
+
+    client = MagicMock()
+
+    response = MagicMock()
+    response.text = '{"verified": true}'
+
+    client.models.generate_content.side_effect = [
+        httpx2.ReadTimeout("Timeout 1"),
+        httpx2.ReadTimeout("Timeout 2"),
+        httpx2.ReadTimeout("Timeout 3"),
+        response,
+    ]
+
+    monkeypatch.setattr(
+        gemini_service.genai,
+        "Client",
+        MagicMock(return_value=client),
+    )
+
+    monkeypatch.setattr(
+        gemini_service.time,
+        "sleep",
+        MagicMock(),
+    )
+
+    result, metadata = gemini_service.generate_json(
+        contents="Synthetic invoice test"
+    )
+
+    assert result["verified"] is True
+    assert metadata["fallback_used"] is True
+    assert metadata["model_used"] == "test-fallback"
+    assert metadata["attempt_count"] == 4

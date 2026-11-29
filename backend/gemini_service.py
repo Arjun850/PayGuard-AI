@@ -3,6 +3,7 @@ import json
 import time
 
 import httpx
+import httpx2
 
 from google import genai
 from google.genai import types, errors
@@ -60,13 +61,13 @@ def classify_error(error):
 
     if isinstance(
         error,
-        (TimeoutError, httpx.TimeoutException)
+        (TimeoutError, httpx.TimeoutException, httpx2.TimeoutException)
     ):
         return "RETRY", "TIMEOUT"
 
     if isinstance(
         error,
-        (ConnectionError, httpx.TransportError)
+        (ConnectionError, httpx.TransportError, httpx2.TransportError)
     ):
         return "RETRY", "CONNECTION_ERROR"
 
