@@ -5,6 +5,7 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.config import DATABASE_URL
 from backend.models import Base
+from backend.migrations import migrate_database
 
 
 engine_options = {
@@ -42,6 +43,13 @@ SessionLocal = sessionmaker(
 
 def init_db():
     Base.metadata.create_all(bind=engine)
+
+    if engine.dialect.name == "sqlite":
+        return migrate_database(engine)
+
+    raise RuntimeError(
+        "Database migration supports SQLite only."
+    )
 
 
 @contextmanager

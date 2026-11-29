@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from sqlalchemy import (
     Column,
     Integer,
+    Boolean,
     String,
     Text,
     DateTime,
@@ -185,6 +186,28 @@ class ProcessingRun(Base):
     )
 
     completed_at = Column(DateTime(timezone=True))
+
+    # Invoice submission tracking
+    invoice_key = Column(String(255), index=True)
+
+    submission_type = Column(
+        String(30),
+        nullable=False,
+        default="UNCLASSIFIED",
+        server_default="UNCLASSIFIED"
+    )
+
+    supersedes_run_id = Column(
+        String(100),
+        ForeignKey("processing_runs.run_id")
+    )
+
+    superseded = Column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="0"
+    )
 
 
 class AuditLog(Base):
