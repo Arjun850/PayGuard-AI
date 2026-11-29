@@ -313,3 +313,83 @@ def test_incomplete_verification_safety(data):
     result = run_risk(data)
 
     assert_risk(result, 0, "LOW", "MANUAL_REVIEW")
+
+def set_tolerance(data, status):
+    data["validation"]["financial_evidence"] = {
+        "tolerance": {
+            "status": status
+        }
+    }
+
+
+def test_tolerance_cannot_override_duplicate(data):
+    set_tolerance(data, "PASS")
+
+    data["duplicate"]["is_duplicate"] = True
+    data["duplicate"]["status"] = "DUPLICATE"
+
+    assert run_risk(data)["decision"] == "BLOCKED"
+
+
+def test_tolerance_cannot_override_bank_mismatch(data):
+    set_tolerance(data, "PASS")
+
+    add_check(
+        data,
+        "Bank verification",
+        "FAILED",
+        "Bank details mismatch."
+    )
+
+    assert run_risk(data)["decision"] == "BLOCKED"
+
+
+def test_tolerance_cannot_override_price_mismatch(data):
+    set_tolerance(data, "PASS")
+
+    add_check(
+        data,
+        "Item 1 price",
+        "FAILED",
+        "Unauthorized unit price."
+    )
+
+    assert run_risk(data)["decision"] == "ON_HOLD"
+
+
+def test_tolerance_requires_manual_review(data):
+    set_tolerance(data, "MANUAL_REVIEW")
+
+    assert run_risk(data)["decision"] == "MANUAL_REVIEW"
+
+
+def test_tolerance_requires_hold(data):
+    set_tolerance(data, "ON_HOLD")
+
+    assert run_risk(data)["decision"] == "ON_HOLD"
+
+
+def test_blocked_overrides_tolerance_review(data):
+    set_tolerance(data, "MANUAL_REVIEW")
+
+    data["duplicate"]["is_duplicate"] = True
+    data["duplicate"]["status"] = "DUPLICATE"
+
+    assert run_risk(data)["decision"] == "BLOCKED"
+
+
+def test_invalid_tolerance_fails_safely(data):
+    set_tolerance(data, "INVALID")
+
+    assert run_risk(data)["decision"] == "ON_HOLD"
+
+
+def test_decision_constraints_evidence(data):
+    set_tolerance(data, "MANUAL_REVIEW")
+
+    result = run_risk(data)
+
+    assert {
+        "source": "ARITHMETIC_TOLERANCE",
+        "decision": "MANUAL_REVIEW"
+    } in result["decision_constraints"]

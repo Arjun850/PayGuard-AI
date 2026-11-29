@@ -1,6 +1,11 @@
 
 import json
 
+from backend.decision_policy import (
+    most_restrictive_decision,
+    tolerance_decision
+)
+
 
 def calculate_risk(invoice, validation, matching, duplicate):
 
@@ -194,7 +199,71 @@ def calculate_risk(invoice, validation, matching, duplicate):
     else:
         decision = "PAYMENT_READY"
 
+    # 6. Enforce strict decision precedence
+
+    decision_constraints = [
+        {
+            "source": "RISK_ENGINE",
+            "decision": decision
+        }
+    ]
+
+    if (
+        duplicate.get("is_duplicate") is True
+        or duplicate.get("status") == "DUPLICATE"
+    ):
+        decision_constraints.append({
+            "source": "CONFIRMED_DUPLICATE",
+            "decision": "BLOCKED"
+        })
+
+    if (
+        validation.get("is_valid") is not True
+        or validation.get("status") == "FAILED"
+    ):
+        decision_constraints.append({
+            "source": "FINANCIAL_VALIDATION",
+            "decision": "ON_HOLD"
+        })
+
+    if matching.get("status") == "FAILED":
+        decision_constraints.append({
+            "source": "THREE_WAY_MATCHING",
+            "decision": "ON_HOLD"
+        })
+
+    financial_evidence = validation.get(
+        "financial_evidence"
+    )
+
+    if financial_evidence is not None:
+
+        tolerance = (
+            financial_evidence.get("tolerance", {})
+            if isinstance(financial_evidence, dict)
+            else {}
+        )
+
+        status = (
+            tolerance.get("status")
+            if isinstance(tolerance, dict)
+            else None
+        )
+
+        decision_constraints.append({
+            "source": "ARITHMETIC_TOLERANCE",
+            "decision": tolerance_decision(status)
+        })
+
+    decision = most_restrictive_decision(
+        *[
+            constraint["decision"]
+            for constraint in decision_constraints
+        ]
+    )
+
     return {
+        "decision_constraints": decision_constraints,
         "invoice_number": invoice.get("invoice_number"),
         "risk_score": risk_score,
         "risk_level": risk_level,
