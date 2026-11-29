@@ -14,7 +14,14 @@ import pymupdf
 
 from dotenv import load_dotenv
 
-from backend.config import DEMO_MODE
+from backend.config import (
+    DEMO_MODE,
+    DEMO_RESET_ENABLED,
+)
+from backend.demo_reset import (
+    reset_demo_data,
+    DemoResetError,
+)
 from backend.startup import initialize_application
 from backend.pipeline import (
     process_invoice,
@@ -958,6 +965,69 @@ with st.sidebar:
     st.caption(
         "Educational prototype"
     )
+
+    if DEMO_MODE and DEMO_RESET_ENABLED:
+
+        st.divider()
+
+        with st.expander("Demo Administration"):
+
+            st.warning(
+                "Reset clears demo invoice history and audit logs. "
+                "Vendor, PO and goods receipt records are preserved."
+            )
+
+            with st.form(
+                "secure_demo_reset",
+                clear_on_submit=True,
+            ):
+                reset_secret = st.text_input(
+                    "Reset password",
+                    type="password",
+                )
+
+                reset_confirmation = st.text_input(
+                    "Type RESET DEMO to confirm"
+                )
+
+                reset_submitted = st.form_submit_button(
+                    "Reset Demo Data"
+                )
+
+            if reset_submitted:
+
+                try:
+                    reset_result = reset_demo_data(
+                        reset_secret,
+                        reset_confirmation,
+                    )
+
+                except DemoResetError as exc:
+                    st.error(str(exc))
+
+                except Exception:
+                    st.error(
+                        "Demo reset failed. "
+                        "Please contact the administrator."
+                    )
+
+                else:
+                    st.session_state.pop(
+                        "latest_result", None
+                    )
+
+                    st.session_state.pop(
+                        "current_upload_id", None
+                    )
+
+                    st.success(
+                        "Demo data reset successfully."
+                    )
+
+                    st.caption(
+                        "Vendor, PO and goods receipt "
+                        "records preserved."
+                    )
 
 
 # --------------------------------------------------

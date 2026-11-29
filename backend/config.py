@@ -31,3 +31,12 @@ MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "20"))
 FINANCIAL_AUTO_PASS_PAISE = 5
 FINANCIAL_WARNING_PAISE = 100
 FINANCIAL_REVIEW_PAISE = 500
+
+
+# Secure demo reset configuration
+DEMO_RESET_ENABLED = (
+    os.getenv("DEMO_RESET_ENABLED", "false").strip().lower()
+    == "true"
+)
+
+DEMO_RESET_SECRET = os.getenv("DEMO_RESET_SECRET", "")
