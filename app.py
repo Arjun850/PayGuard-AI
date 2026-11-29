@@ -17,6 +17,7 @@ from dotenv import load_dotenv
 from backend.config import (
     DEMO_MODE,
     DEMO_RESET_ENABLED,
+    MAX_UPLOAD_MB,
 )
 from backend.demo_reset import (
     reset_demo_data,
@@ -43,6 +44,107 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded"
 )
+
+from backend.access_control import (
+    ACCESS_GATE,
+    valid_secret,
+    session_token,
+    session_authorized,
+)
+
+
+def require_application_access():
+
+    secret = os.getenv("ACCESS_PASSCODE", "")
+
+    if not valid_secret(secret):
+
+        st.error(
+            "Application access is not configured. "
+            "Please contact the administrator."
+        )
+
+        st.stop()
+
+    if session_authorized(
+        st.session_state.get("access_token"),
+        secret,
+    ):
+        return
+
+    st.session_state.pop("access_token", None)
+
+    st.title("PayGuard AI")
+
+    st.caption(
+        "Intelligent Accounts Payable Verification"
+    )
+
+    st.subheader("Secure Application Access")
+
+    remaining = ACCESS_GATE.remaining_lockout()
+
+    if remaining:
+
+        st.warning(
+            f"Too many incorrect attempts. "
+            f"Try again in approximately {remaining} seconds."
+        )
+
+        st.button("Check again")
+
+        st.stop()
+
+    with st.form(
+        "application_access",
+        clear_on_submit=True,
+    ):
+
+        supplied = st.text_input(
+            "Access Passcode",
+            type="password",
+        )
+
+        submitted = st.form_submit_button(
+            "Unlock Application",
+            type="primary",
+        )
+
+    if submitted:
+
+        outcome = ACCESS_GATE.authenticate(
+            supplied,
+            secret,
+        )
+
+        if outcome == "AUTHORIZED":
+
+            st.session_state["access_token"] = (
+                session_token(secret)
+            )
+
+            st.rerun()
+
+        elif outcome == "LOCKED":
+
+            st.error(
+                "Too many incorrect attempts. "
+                "Access temporarily locked."
+            )
+
+        else:
+
+            st.error("Invalid access passcode.")
+
+    st.caption(
+        "Authorized demonstration access only."
+    )
+
+    st.stop()
+
+
+require_application_access()
+
 
 @st.cache_resource(show_spinner=False)
 def initialize_app(demo_mode):
@@ -71,7 +173,7 @@ if DEMO_MODE:
     )
 
 
-MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "20"))
+
 
 DECISION_COLORS = {
     "PAYMENT_READY": "#22C55E",
@@ -765,7 +867,7 @@ def render_financial_exposure(history):
         )
 
         c.metric(
-            "Unreceived Goods Value",
+            "Invoiced Value Above Available Received Quantity",
             money(summary[
                 "unreceived_goods_value_paise"
             ]),

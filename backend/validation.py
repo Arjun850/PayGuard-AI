@@ -117,6 +117,12 @@ def validate_invoice(invoice):
 
             if unit_price < ZERO or amount < ZERO:
                 add_issue('NEGATIVE_AMOUNT', 'ERROR', f"Item {index}: Negative monetary amount.")
+            elif unit_price == ZERO:
+                add_issue(
+                    "ZERO_UNIT_PRICE",
+                    "ERROR",
+                    f"Item {index}: Zero unit price requires manual reconciliation."
+                )
                 continue
 
             if not ZERO <= tax_rate <= 100:
@@ -182,6 +188,12 @@ def validate_invoice(invoice):
 
         if min(subtotal, tax_amount, total_amount) < ZERO:
             add_issue('NEGATIVE_AMOUNT', 'ERROR', "Negative invoice amount.")
+        elif total_amount == ZERO:
+            add_issue(
+                "ZERO_INVOICE_TOTAL",
+                "ERROR",
+                "Zero-value invoices require manual reconciliation."
+            )
 
         differences = {
             "subtotal": abs(subtotal - calculated_subtotal),

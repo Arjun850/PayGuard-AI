@@ -226,3 +226,26 @@ def test_financial_evidence():
     assert evidence["rounding_policy"] == "ROUND_HALF_UP"
     assert evidence["tax_calculation_policy"] == "PER_LINE"
     assert evidence["tolerance"]["status"] == "PASS"
+
+
+def test_zero_price_line_in_positive_value_invoice():
+    from copy import deepcopy
+
+    invoice = valid_invoice()
+
+    free_item = deepcopy(invoice["items"][0])
+
+    free_item["item_code"] = "FREE-ITEM"
+    free_item["unit_price"] = "0.00"
+    free_item["amount"] = "0.00"
+
+    invoice["items"].append(free_item)
+
+    result = validate_invoice(invoice)
+
+    assert result["is_valid"] is False
+
+    assert any(
+        issue["code"] == "ZERO_UNIT_PRICE"
+        for issue in result["issues"]
+    )

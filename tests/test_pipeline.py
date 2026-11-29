@@ -2113,3 +2113,105 @@ def test_supplier_email_missing_registered_contact(
         vendor.email = None
 
     assert build_supplier_draft(result) is None
+
+
+@pytest.mark.parametrize(
+    "reported_amount,tolerance_status,expected_decision",
+    [
+        ("10000.04", "PASS", "PAYMENT_READY"),
+        ("10000.50", "WARNING", "MANUAL_REVIEW"),
+        ("10006.00", "ON_HOLD", "ON_HOLD"),
+    ],
+)
+def test_pipeline_line_amount_tolerance(
+    setup_pipeline,
+    pdf_file,
+    reported_amount,
+    tolerance_status,
+    expected_decision,
+):
+    from backend import pipeline
+
+    setup_pipeline["items"][0]["amount"] = reported_amount
+
+    result = pipeline.process_invoice(pdf_file)
+
+    assert result["status"] == "COMPLETED"
+
+    tolerance = result["validation"][
+        "financial_evidence"
+    ]["tolerance"]
+
+    assert tolerance["status"] == tolerance_status
+
+    assert result["decision"] == expected_decision
+
+    if expected_decision == "PAYMENT_READY":
+        assert result["invoice_id"] is not None
+    else:
+        assert result["invoice_id"] is None
+
+
+def test_pipeline_cumulative_rounding_requires_review(
+    setup_pipeline, pdf_file
+):
+    from copy import deepcopy
+    from backend import pipeline
+
+    original = deepcopy(setup_pipeline["items"][0])
+
+    setup_pipeline["items"] = [
+        {
+            **original,
+            "quantity": 1,
+            "unit_price": "1000.00",
+            "amount": "1000.04",
+        }
+        for _ in range(30)
+    ]
+
+    setup_pipeline["subtotal"] = "30000.00"
+    setup_pipeline["tax_amount"] = "5400.00"
+    setup_pipeline["total_amount"] = "35400.00"
+
+    result = pipeline.process_invoice(pdf_file)
+
+    assert result["status"] == "COMPLETED"
+
+    tolerance = result["validation"][
+        "financial_evidence"
+    ]["tolerance"]
+
+    assert tolerance[
+        "cumulative_line_difference_paise"
+    ] == 120
+
+    assert tolerance["status"] == "MANUAL_REVIEW"
+    assert result["decision"] == "MANUAL_REVIEW"
+    assert result["invoice_id"] is None
+
+
+def test_pipeline_zero_value_invoice_not_registered(
+    setup_pipeline, pdf_file
+):
+    from backend import pipeline
+    from backend.database import get_db
+    from backend.models import PurchaseOrderItem
+
+    with get_db() as db:
+        item = db.get(PurchaseOrderItem, 1)
+        item.unit_price = 0
+
+    setup_pipeline["items"][0]["unit_price"] = "0.00"
+    setup_pipeline["items"][0]["amount"] = "0.00"
+
+    setup_pipeline["subtotal"] = "0.00"
+    setup_pipeline["tax_amount"] = "0.00"
+    setup_pipeline["total_amount"] = "0.00"
+
+    result = pipeline.process_invoice(pdf_file)
+
+    assert result["status"] == "COMPLETED"
+    assert result["validation"]["is_valid"] is False
+    assert result["decision"] != "PAYMENT_READY"
+    assert result["invoice_id"] is None

@@ -10,6 +10,7 @@ from google import genai
 from google.genai import types, errors
 
 from backend import config
+from backend.api_budget import API_BUDGET
 
 
 REQUEST_TIMEOUT_MS = 12000
@@ -103,6 +104,17 @@ def generate_json(
             "Gemini configuration is missing."
         )
 
+    try:
+        request_limit = int(
+            os.getenv("GEMINI_REQUEST_LIMIT", "100")
+        )
+        if not 1 <= request_limit <= 1000:
+            raise ValueError()
+    except ValueError:
+        raise GeminiServiceError(
+            "Invalid API usage limit configuration."
+        ) from None
+
     attempts = []
 
     try:
@@ -131,6 +143,19 @@ def generate_json(
             )
 
             for attempt in range(max_attempts):
+
+                if not API_BUDGET.reserve(request_limit):
+                    attempts.append({
+                        "model": model,
+                        "status": "SKIPPED",
+                        "reason": "API_BUDGET_EXHAUSTED",
+                        "elapsed_ms": 0,
+                    })
+                    raise GeminiServiceError(
+                        "API request limit reached.",
+                        attempts,
+                    )
+
 
                 started_at = time.perf_counter()
 

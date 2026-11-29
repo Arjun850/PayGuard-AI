@@ -152,3 +152,78 @@ def test_missing_pdf(tmp_path):
         read_invoice_document(
             tmp_path / "missing.pdf"
         )
+
+
+def test_password_protected_pdf_rejected(tmp_path):
+
+    path = tmp_path / "protected.pdf"
+
+    with pymupdf.open() as document:
+
+        page = document.new_page()
+
+        page.insert_text(
+            (50, 50),
+            "Protected synthetic invoice",
+        )
+
+        document.save(
+            path,
+            encryption=pymupdf.PDF_ENCRYPT_AES_256,
+            owner_pw="synthetic-owner-password",
+            user_pw="synthetic-user-password",
+        )
+
+    with pytest.raises(ValueError):
+        read_invoice_document(path)
+
+
+def test_empty_pdf_rejected(tmp_path):
+
+    path = tmp_path / "empty.pdf"
+    path.write_bytes(b"")
+
+    with pytest.raises(ValueError):
+        read_invoice_document(path)
+
+
+def test_pdf_above_maximum_page_count(tmp_path):
+
+    path = create_pdf(
+        tmp_path / "too_many_pages.pdf",
+        ["text"] * 51,
+    )
+
+    with pytest.raises(ValueError):
+        read_invoice_document(path)
+
+
+def test_document_upload_size_boundary(
+    tmp_path, monkeypatch
+):
+    from backend import document_reader
+
+    path = create_pdf(
+        tmp_path / "boundary.pdf",
+        ["text"],
+    )
+
+    exact_size = path.stat().st_size
+
+    monkeypatch.setattr(
+        document_reader,
+        "MAX_UPLOAD_MB",
+        exact_size / (1024 * 1024),
+    )
+
+    result = read_invoice_document(path)
+
+    assert result["method"] == "PDF_TEXT"
+
+    with path.open("ab") as file:
+        file.write(b"\n")
+
+    assert path.stat().st_size == exact_size + 1
+
+    with pytest.raises(ValueError):
+        read_invoice_document(path)
