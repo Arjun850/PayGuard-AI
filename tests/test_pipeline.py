@@ -648,3 +648,58 @@ def test_submission_history_fields(
     assert history[0]["invoice_key"] == "VENDOR:1:INV-TEST-001"
     assert history[0]["superseded"] is False
     assert history[0]["supersedes_run_id"] is None
+
+
+def test_corrected_submission_persistence_failure(
+    setup_pipeline, pdf_file, monkeypatch
+):
+    original_bank = setup_pipeline["bank_account"]
+
+    setup_pipeline["bank_account"] = "CHANGEDBANK999"
+
+    first = pipeline.process_invoice(pdf_file)
+
+    assert first["decision"] == "BLOCKED"
+
+    setup_pipeline["bank_account"] = original_bank
+
+    corrected = create_corrected_pdf(pdf_file)
+
+    def failed_save(*args, **kwargs):
+        return None, "Simulated database registration failure."
+
+    monkeypatch.setattr(
+        pipeline, "save_invoice", failed_save
+    )
+
+    second = pipeline.process_invoice(corrected)
+
+    assert second["submission"]["submission_type"] == (
+        "CORRECTED_RESUBMISSION"
+    )
+
+    assert second["decision"] == "ON_HOLD"
+    assert second["persistence"]["saved"] is False
+
+    assert get_run(first["run_id"]).superseded is False
+    assert get_run(second["run_id"]).supersedes_run_id is None
+
+    assert count_records(Invoice) == 0
+
+
+def test_registered_invoice_cannot_be_resubmitted_as_correction(
+    setup_pipeline, pdf_file
+):
+    first = pipeline.process_invoice(pdf_file)
+
+    assert first["decision"] == "PAYMENT_READY"
+
+    corrected = create_corrected_pdf(pdf_file)
+
+    second = pipeline.process_invoice(corrected)
+
+    assert second["submission"]["submission_type"] == "DUPLICATE"
+    assert second["decision"] == "BLOCKED"
+
+    assert get_run(first["run_id"]).superseded is False
+    assert count_records(Invoice) == 1
