@@ -207,9 +207,27 @@ def verify_extraction(invoice, document_text):
         document_text,
     )
 
+    source_checks = {}
+    for field, labels in {
+        "po_number": r"(?:purchase order|p\.?o\.?)(?:\s+(?:number|no\.?|ref(?:erence)?))?",
+        "ifsc_code": r"ifsc(?:\s+code)?",
+        "vendor_gstin": r"gstin",
+        "currency": r"currency",
+    }.items():
+        if invoice.get(field):
+            values = set(labeled_values(document_text, labels))
+            expected = normalize_text(invoice[field]).strip()
+            source_checks[field] = (
+                "AMBIGUOUS" if len(values) > 1 else "FOUND" if values == {expected} else "NOT_FOUND"
+            )
+    # A non-payable document can repeat invoice-like identifiers and matching figures.
+    if re.search(r"(?im)^\s*(?:pro[ -]?forma(?: invoice)?|quotation|quote|purchase order|"
+                 r"(?:payment |sales |goods )?receipt|credit note)(?:\s*#.*)?\s*$", document_text):
+        source_checks["document_type"] = "NON_PAYABLE_OR_AMBIGUOUS"
+
     grounded = all(
         status == "FOUND"
-        for status in checks.values()
+        for status in (*checks.values(), *source_checks.values())
     )
 
     return {
@@ -220,6 +238,7 @@ def verify_extraction(invoice, document_text):
         ),
         "method": "INDEPENDENT_TEXT_COMPARISON",
         "checks": checks,
+        "source_checks": source_checks,
         "decision_floor": (
             "PAYMENT_READY"
             if grounded

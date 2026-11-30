@@ -3,6 +3,7 @@ import json
 import hashlib
 import tempfile
 
+from backend.financial import to_decimal, from_paise
 from pathlib import Path
 from collections import Counter
 
@@ -245,7 +246,7 @@ def format_money(value, currency="INR"):
             else currency + " "
         )
 
-        return f"{prefix}{float(value):,.2f}"
+        return f"{prefix}{to_decimal(value):,.2f}"
 
     except (ValueError, TypeError):
         return "Not available"
@@ -516,7 +517,7 @@ def render_extraction_evidence(result):
                 "Human review is required."
             )
 
-        checks = grounding.get("checks") or {}
+        checks = {**(grounding.get("checks") or {}), **(grounding.get("source_checks") or {})}
 
         if checks:
 
@@ -948,7 +949,7 @@ def render_modified_duplicate_evidence(result):
             col2.metric(
                 "Amount Difference",
                 format_money(
-                    evidence.get("amount_difference_paise", 0) / 100,
+                    from_paise(evidence.get("amount_difference_paise", 0)),
                     currency,
                 ),
             )
@@ -976,11 +977,11 @@ def render_modified_duplicate_evidence(result):
                     {
                         "Field": "Total Amount",
                         "Previous Invoice": format_money(
-                            evidence.get("previous_total_paise", 0) / 100,
+                            from_paise(evidence.get("previous_total_paise", 0)),
                             currency,
                         ),
                         "Current Invoice": format_money(
-                            evidence.get("current_total_paise", 0) / 100,
+                            from_paise(evidence.get("current_total_paise", 0)),
                             currency,
                         ),
                     },
@@ -1097,14 +1098,14 @@ def render_three_way_matching(result):
                     {
                         "Comparison": "PO Unit Price",
                         "Value": format_money(
-                            line["po_unit_price_paise"] / 100,
+                            from_paise(line["po_unit_price_paise"]),
                             currency,
                         ),
                     },
                     {
                         "Comparison": "Invoice Unit Price(s)",
                         "Value": ", ".join(
-                            format_money(price / 100, currency)
+                            format_money(from_paise(price), currency)
                             for price in
                             line["invoice_unit_prices_paise"]
                         ),
@@ -1125,7 +1126,7 @@ def render_three_way_matching(result):
             if line["shortage_quantity"] > 0:
 
                 shortage_value = format_money(
-                    line["shortage_value_paise"] / 100,
+                    from_paise(line["shortage_value_paise"]),
                     currency,
                 )
 
@@ -1291,7 +1292,7 @@ def render_po_suggestions(result):
             col3.metric(
                 "Remaining PO Balance",
                 format_money(
-                    suggestion["remaining_balance_paise"] / 100,
+                    from_paise(suggestion["remaining_balance_paise"]),
                     suggestion["currency"],
                 ),
             )

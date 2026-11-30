@@ -50,3 +50,7 @@ Baseline commit 3f1652d on development-v2 passed 419 tests. The local implementa
 - ui/business.py
 - ui/review.py
 - ui/style.py
+
+## Freeze review
+
+Reviewed the scan against independent OCR and its seeded vendor. Corrected procurement unit parsing, failure diagnostics, source-grounding gaps and large-number display. Generated a new two-line procurement workflow and unfamiliar synthetic statements. The final review and case register record coverage and residual risks.

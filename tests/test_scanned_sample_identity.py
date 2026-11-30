@@ -194,3 +194,6 @@ def test_unverified_scan_with_mismatched_bank_is_blocked(seeded, monkeypatch):
     assert {"EXTRACTION_UNVERIFIED", "BANK_MISMATCH"} <= {
         factor["code"] for factor in result["risk"]["risk_factors"]
     }
+    evidence = next(check["evidence"] for check in result["matching"]["checks"]
+                    if check["code"] == "BANK_MISMATCH")
+    assert evidence == {"account_matches": False, "ifsc_matches": True}

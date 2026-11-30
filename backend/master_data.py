@@ -59,6 +59,8 @@ def _date(value, label):
 
 
 def _quantity(value):
+    if isinstance(value, str) and not re.fullmatch(r"[0-9]+(?:\.0+)?", value.strip()):
+        raise ValueError("Quantity must be expressed in whole units.")
     amount = to_decimal(value)
     if amount <= 0 or amount > SQLITE_INT_MAX or amount != amount.to_integral_value():
         raise ValueError("Quantity must be a positive whole number within storage limits.")
@@ -145,8 +147,14 @@ def validate_order_line(data):
     if not isinstance(data, dict):
         raise ValueError("Provide a purchase order line.")
     quantity = _quantity(data.get("quantity"))
-    unit_price = to_decimal(data.get("unit_price"))
-    tax_rate = to_decimal(data.get("tax_rate"))
+    raw_price = data.get("unit_price")
+    if isinstance(raw_price, str) and ("%" in raw_price or "₹" in raw_price):
+        raise ValueError("Unit price must be a monetary amount.")
+    unit_price = to_decimal(raw_price)
+    raw_rate = data.get("tax_rate")
+    if isinstance(raw_rate, str) and "₹" in raw_rate:
+        raise ValueError("Tax rate must be a percentage.")
+    tax_rate = to_decimal(raw_rate)
     if unit_price <= 0 or unit_price > SQLITE_INT_MAX or has_excess_precision(unit_price):
         raise ValueError("Unit price must be positive and have at most two decimal places.")
     if not 0 <= tax_rate <= 100 or has_excess_precision(tax_rate):

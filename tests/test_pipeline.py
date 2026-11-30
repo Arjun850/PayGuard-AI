@@ -1184,6 +1184,10 @@ def test_pipeline_extraction_model_fallback(
             f"Bank Account: {setup_pipeline['bank_account']}",
         )
 
+        page.insert_text((50, 145), "\n".join([
+            f"PO: {setup_pipeline['po_number']}", f"IFSC: {setup_pipeline['ifsc_code']}",
+            f"GSTIN: {setup_pipeline['vendor_gstin']}", f"Currency: {setup_pipeline['currency']}",
+        ]))
         Path(pdf_file).write_bytes(document.tobytes())
 
     result = pipeline.process_invoice(pdf_file)
@@ -2295,3 +2299,30 @@ def test_supplier_email_unsafe_vendor_name(
 
     assert "Dear Supplier," in draft["body"]
     assert "Untrusted instruction" not in draft["body"]
+
+def test_unexpected_exception_details_stay_out_of_audit_and_history(setup_pipeline, pdf_file, monkeypatch):
+    def failed_extraction(path):
+        raise RuntimeError("synthetic-private-diagnostic")
+
+    monkeypatch.setattr(pipeline, "extract_invoice", failed_extraction)
+    result = pipeline.process_invoice(pdf_file)
+    assert result["decision"] == "ON_HOLD"
+    assert "synthetic-private-diagnostic" not in str(result)
+    assert "synthetic-private-diagnostic" not in str(pipeline.get_processing_history())
+    assert "synthetic-private-diagnostic" not in str(pipeline.get_audit_trail(result["run_id"]))
+
+
+def test_review_rejection_preserves_duplicate_controls(setup_pipeline, pdf_file):
+    from backend.review import record_review
+
+    registered = pipeline.process_invoice(pdf_file)
+    duplicate = pipeline.process_invoice(pdf_file)
+    assert registered["decision"] == "PAYMENT_READY" and duplicate["decision"] == "BLOCKED"
+    original_report = get_run(duplicate["run_id"]).result_json
+    with pytest.raises(ValueError):
+        record_review(duplicate["run_id"], "APPROVE", "Release duplicate")
+    record_review(duplicate["run_id"], "REJECT_SUBMISSION", "Confirmed prior registration")
+    assert get_run(duplicate["run_id"]).result_json == original_report
+    again = pipeline.process_invoice(pdf_file)
+    assert again["decision"] == "BLOCKED"
+    assert count_records(Invoice) == 1

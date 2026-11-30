@@ -171,6 +171,8 @@ def match_invoice(invoice, session=None):
                 "Bank verification",
                 "FAILED",
                 "Bank details differ from registered vendor records.",
+                {"account_matches": bank_account == normalize(vendor.bank_account),
+                 "ifsc_matches": ifsc == normalize(vendor.ifsc)},
                 code='BANK_MISMATCH'
             )
 

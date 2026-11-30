@@ -247,3 +247,11 @@ def test_custom_business_from_partial_receipt_through_registered_duplicate(works
     assert exposure["excluded"]["superseded"] == 1
     assert exposure["currencies"]["INR"]["decision_amounts_paise"]["PAYMENT_READY"] == 157400
     assert exposure["currencies"]["INR"]["confirmed_duplicate_exposure_paise"] == 157400
+
+@pytest.mark.parametrize("field,value", [("quantity", "20%"), ("quantity", "₹2"), ("unit_price", "5%"),
+                                           ("unit_price", "₹5"), ("tax_rate", "₹18")])
+def test_procurement_rejects_mixed_units(field, value):
+    line = dict(item_code="PART", description="Part", quantity="2", unit_price="5", tax_rate="0")
+    line[field] = value
+    with pytest.raises(ValueError):
+        master.validate_order_line(line)

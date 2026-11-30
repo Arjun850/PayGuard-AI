@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select, or_, text, func
 from sqlalchemy.exc import IntegrityError
 
+from backend.document_reader import DocumentError
 from backend.database import get_db
 from backend.models import Invoice, InvoiceItem, ProcessingRun
 from backend.extraction import extract_invoice, calculate_file_hash
@@ -932,10 +933,14 @@ def _process_invoice(file_path, on_stage=None, *, rehearsal=False):
 
         result["status"] = "FAILED"
         result["decision"] = "ON_HOLD"
-        result["error"] = str(error)
-        result["failed_stage"] = current_stage
-
+        # Unexpected exceptions can include SQL bind parameters or provider diagnostics.
         from backend.gemini_service import GeminiServiceError
+        public_error = (
+            str(error) if isinstance(error, (DocumentError, GeminiServiceError))
+            else f"Verification stopped during {current_stage}. Review the document and retry."
+        )
+        result["error"] = public_error
+        result["failed_stage"] = current_stage
 
         if isinstance(error, GeminiServiceError):
             result["ai_failure"] = {
@@ -958,7 +963,7 @@ def _process_invoice(file_path, on_stage=None, *, rehearsal=False):
             current_stage,
             "PROCESSING_ERROR",
             "FAILED",
-            str(error),
+            public_error,
             result.get("ai_failure", {})
         )
 
@@ -968,7 +973,7 @@ def _process_invoice(file_path, on_stage=None, *, rehearsal=False):
             run_id,
             status="FAILED",
             current_stage=current_stage,
-            error_message=str(error),
+            error_message=public_error,
             result_json=json.dumps(result, default=str),
             processing_time_ms=result["processing_time_ms"],
             completed_at=utc_now()

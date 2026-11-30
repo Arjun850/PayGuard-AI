@@ -230,7 +230,8 @@ def render_receipts():
         with st.form(f"new_grn_{number}_{item}_{_version()}"):
             c1, c2 = st.columns(2)
             reference = c1.text_input("Receipt reference", max_chars=50)
-            received = c2.number_input("Delivery quantity", min_value=1, max_value=max_quantity, value=1, step=1)
+            received = c2.text_input("Delivery quantity", value="1", max_chars=19,
+                                     help=f"Up to {max_quantity} whole units.")
             received_date = c1.date_input("Receipt date", max_value=date.today())
             if st.form_submit_button("Record receipt", type="primary"):
                 _save(record_receipt, dict(receipt_number=reference, po_number=number, item_code=item,
