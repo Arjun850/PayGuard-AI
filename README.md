@@ -9,6 +9,8 @@ A local accounts payable workspace for invoice verification, procurement records
 
 The workspace supports audited vendor maintenance, immutable issued purchase orders, partial receipts and transactional CSV imports. Master data changes are visible in Audit Logs. Review & Exceptions records notes, correction requests and rejections. Upload corrected documents through Process Invoice for full verification.
 
+[Independent review handover and test evidence](docs/review/handover.md)
+
 ## 1. Project Overview
 
 PayGuard AI is an intelligent accounts payable verification system that combines generative AI, deterministic financial validation, database verification, and rule-based risk assessment.
@@ -214,6 +216,7 @@ The application uses a relational SQLite database containing the following table
 | invoice_items | Registered invoice line items |
 | processing_runs | Invoice processing history |
 | audit_logs | Chronological verification evidence |
+| master_data_events | Audited vendor, PO and goods receipt changes |
 
 Financial amounts are stored as integer paise to reduce floating-point precision issues in database records.
 
@@ -297,7 +300,7 @@ Synthetic master data is initialized automatically.
 Open http://localhost:8501 and enter your passcode.
 
 Never commit private credentials or database files.
-The repository includes all 15 sample invoices.
+The repository includes all 17 sample invoices.
 
 ## 11. Application Workflow
 
@@ -331,30 +334,14 @@ The repository includes all 15 sample invoices.
 | 13 | Bundled financial information |
 | 14 | Document prompt injection |
 | 15 | Modified duplicate invoice |
+| 16 | Minor line rounding |
+| 17 | Unauthorized unit price |
 
-### Verified live sequence
-
-| Invoice | Observed decision |
-|---|---|
-| 01 | PAYMENT_READY |
-| 06 | BLOCKED |
-| 04 | MANUAL_REVIEW |
-| 11 | MANUAL_REVIEW |
-| 02 | BLOCKED |
-
-All five scenarios passed using real Gemini processing
-and a fresh isolated database. Only invoice 01 registered.
-
-Process invoice 01 before 02 and 15 for duplicate testing.
-Outcomes depend on database state and remaining balances.
-All sample documents contain synthetic data.
+The live verification covered all 17 samples. Run 01 before 02 or 15 to establish a prior registration. [Expected and observed decisions](docs/sample-results.md)
 
 ## 13. Automated Testing
 
-Latest verified baseline: **419 passed, 0 failed**.
-
-The clean Git checkout also passed all 419 baseline tests using
-the installed development dependencies.
+**495 passed, zero failed or skipped.** The full suite emitted five PyMuPDF binding deprecation warnings. [Per-test results](docs/review/test-results.xml)
 
 Coverage includes:
 
@@ -465,12 +452,8 @@ Use synthetic or explicitly authorized documents only.
 
 ## 16. Future Enhancements
 
-- Vendor master management.
-- Purchase order management.
-- Goods receipt management.
-- Validated business data imports.
 - Individual accounts and role-based permissions.
-- Human review and approval workflows.
+- Individually attributable approval and segregation of duties.
 - Persistent production database and encrypted backups.
 - Persistent API usage tracking.
 - ERP and accounting integrations.

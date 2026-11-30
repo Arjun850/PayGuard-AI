@@ -13,6 +13,4 @@ Use a fresh, dedicated demo database and the existing workspace passcode. Sign i
 
 Interview alternatives include a changed bank in 06, partial delivery in 04 and a missing PO in 05. For image-only documents the lack of independent text verification sets a human-review floor.
 
-## Architecture talking points
-
-Gemini handles variable layouts and supplier explanations. Decimal calculations and integer paise make comparisons reproducible. The matcher checks verified vendor identity, banking information, prices, ordered quantities, delivered quantities and prior billing. Registration repeats critical checks under a SQLite write lock. Confirmed duplicates are blocked; approximate matches surface evidence for investigation. Extraction failures hold the invoice. Explanation failures use rule-based guidance. Operators create trusted records manually or through a validated atomic CSV batch. For production, add individual identities, segregation of duties, persistent quotas, isolated PDF processing, durable storage and backups.
+[Technical interview notes](interview.md)
