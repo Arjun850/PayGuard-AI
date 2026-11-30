@@ -1,6 +1,6 @@
 # Local implementation and verification
 
-Baseline commit 3f1652d on development-v2 passed 419 tests. The local implementation is on codex/local-ap-workspace. Current suite passed 494 tests with five PyMuPDF binding deprecation warnings. Python compilation, dependency consistency and Git whitespace checks passed.
+Baseline commit 3f1652d on development-v2 passed 419 tests. The local implementation is on codex/local-ap-workspace. Current suite passed 495 tests with five PyMuPDF binding deprecation warnings. Python compilation, dependency consistency and Git whitespace checks passed.
 
 | Workstream | Result |
 | --- | --- |
@@ -9,9 +9,9 @@ Baseline commit 3f1652d on development-v2 passed 419 tests. The local implementa
 | Exception investigation | Corrections, notes and rejection append to the audit trail. Financial checks run again on resubmission. |
 | Security | Shared PDF boundaries for preview and processing, masked report output, safe filenames and CSV export, shared lockout, logout and API budget tested across the suite. |
 | Local sample verification | 17 PDF decisions matched regression expectations. See docs/sample-results.md. |
-| Real Gemini | Fresh synthetic 01 registered as PAYMENT_READY. Subsequent 02 was BLOCKED without registration. Each extraction succeeded on the first attempt. |
+| Real Gemini | Fresh synthetic 01 registered as PAYMENT_READY. Subsequent 02 was BLOCKED without registration. All 17 samples were also exercised with live Gemini. The stricter live scan outcome is documented in docs/sample-results.md. |
 | UI | Streamlit AppTest signed in, traversed every sidebar destination and processed 01 through the sample UI. Master page tests include form submission. |
-| Runtime | Started on macOS, loopback only. Real browser visual QA, Linux runtime and target-host testing remain unverified. |
+| Runtime | Started on macOS, loopback only. Chrome navigation and layout checked on all ten workspace pages at 1440×900 and 390×844 using an isolated synthetic database. Linux runtime and target-host testing remain unverified. |
 | Owner follow-up | Actual recording, external deployment, identity controls, provider-side quota and credential administration. |
 
 ## Changed files

@@ -180,3 +180,17 @@ def test_scanned_after_genuine_is_review_not_duplicate(seeded):
     assert scanned["duplicate"]["status"] == "CLEAR"
     assert scanned["decision"] == "MANUAL_REVIEW"
     assert scanned["invoice_id"] is None
+
+
+def test_unverified_scan_with_mismatched_bank_is_blocked(seeded, monkeypatch):
+    fields = deepcopy(SCANNED)
+    fields["bank_account"] = "DEMO-MISREAD"
+    monkeypatch.setattr(pipeline, "extract_invoice", lambda path: fields)
+
+    result = pipeline.process_invoice(SAMPLES / "11_scanned_invoice.pdf")
+
+    assert result["decision"] == "BLOCKED"
+    assert result["invoice_id"] is None
+    assert {"EXTRACTION_UNVERIFIED", "BANK_MISMATCH"} <= {
+        factor["code"] for factor in result["risk"]["risk_factors"]
+    }

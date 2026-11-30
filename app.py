@@ -46,7 +46,7 @@ st.set_page_config(
     page_title="PayGuard AI",
     page_icon="🛡️",
     layout="wide",
-    initial_sidebar_state="expanded"
+    initial_sidebar_state="auto"
 )
 
 from backend.access_control import (
@@ -506,7 +506,7 @@ def render_extraction_evidence(result):
 
             st.warning(
                 "Scanned invoice: independent textual verification "
-                "is unavailable. Human review is required."
+                "is unavailable. Human review is required. A bank mismatch or duplicate can also block registration."
             )
 
         else:
