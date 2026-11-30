@@ -1,18 +1,13 @@
+# PayGuard AI
 
-# 🛡️ PayGuard AI
+A local accounts payable workspace for invoice verification, procurement records and exception review.
 
-### Intelligent Accounts Payable Protection
+- [Local startup and configuration](docs/deployment.md)
+- [Five-minute recording and interview notes](docs/recording.md)
+- [Verified sample decisions](docs/sample-results.md)
+- [Implementation and verification status](DEVELOPMENT_STATUS.md)
 
-An AI-assisted financial verification and invoice risk assessment system designed to identify invoice irregularities, prevent duplicate payment recommendations, and support safer accounts payable decisions.
-
-![Python](https://img.shields.io/badge/Python-3.13-blue)
-![Streamlit](https://img.shields.io/badge/Streamlit-Frontend-red)
-![Gemini](https://img.shields.io/badge/Google-Gemini_AI-blue)
-![Database](https://img.shields.io/badge/Database-SQLite-green)
-![Tests](https://img.shields.io/badge/Tests-419_Passed-brightgreen)
-![Version](https://img.shields.io/badge/Version-1.0.0-orange)
-
----
+The workspace supports audited vendor maintenance, immutable issued purchase orders, partial receipts and transactional CSV imports. Master data changes are visible in Audit Logs. Review & Exceptions records notes, correction requests and rejections. Upload corrected documents through Process Invoice for full verification.
 
 ## 1. Project Overview
 
@@ -358,7 +353,7 @@ All sample documents contain synthetic data.
 
 Latest verified baseline: **419 passed, 0 failed**.
 
-The clean Git checkout also passed all 419 tests using
+The clean Git checkout also passed all 419 baseline tests using
 the installed development dependencies.
 
 Coverage includes:

@@ -4,7 +4,7 @@ import json
 from backend import gemini_service
 
 
-def resolve_exception(invoice, validation, matching, duplicate, risk):
+def resolve_exception(invoice, validation, matching, duplicate, risk, *, local_only=False):
 
     decision = risk["decision"]
 
@@ -20,6 +20,9 @@ def resolve_exception(invoice, validation, matching, duplicate, risk):
             "priority": "LOW",
             "payment_decision": decision
         }
+
+    if local_only:
+        return rule_based_resolution(risk, "RULE_ENGINE_REHEARSAL", {"attempt_count": 0})
 
     # Send only relevant verification evidence to AI
 
@@ -160,32 +163,34 @@ Verification results:
                 "status": "INVALID_AI_RESOLUTION",
             }
 
-        # Safe fallback if Gemini API is unavailable
+        return rule_based_resolution(risk, "RULE_BASED_FALLBACK", ai_metadata)
 
-        return {
-            "requires_review": True,
-            "generated_by": "RULE_BASED_FALLBACK",
-            "ai_metadata": ai_metadata,
-            "summary": "Financial exceptions require investigation.",
-            "root_cause": "; ".join(
-                factor["reason"]
-                for factor in risk["risk_factors"]
-            ) or "Verification checks did not fully pass.",
-            "recommended_action": (
-                "Do not release payment until exceptions "
-                "are independently resolved."
-            ),
-            "resolution_steps": [
-                "Review all detected risk factors.",
-                "Verify invoice against original records.",
-                "Contact the responsible department.",
-                "Obtain authorized human approval.",
-                "Reprocess the corrected invoice."
-            ],
-            "responsible_team": "Accounts Payable",
-            "priority": risk["risk_level"],
-            "payment_decision": decision
-        }
+
+def rule_based_resolution(risk, source, ai_metadata):
+    return {
+        "requires_review": True,
+        "generated_by": source,
+        "ai_metadata": ai_metadata,
+        "summary": "Financial exceptions require investigation.",
+        "root_cause": "; ".join(
+            factor["reason"]
+            for factor in risk["risk_factors"]
+        ) or "Verification checks did not fully pass.",
+        "recommended_action": (
+            "Do not release payment until exceptions "
+            "are independently resolved."
+        ),
+        "resolution_steps": [
+            "Review all detected risk factors.",
+            "Verify invoice against original records.",
+            "Contact the responsible department.",
+            "Obtain authorized human approval.",
+            "Reprocess the corrected invoice."
+        ],
+        "responsible_team": "Accounts Payable",
+        "priority": risk["risk_level"],
+        "payment_decision": risk["decision"]
+    }
 
 
 if __name__ == "__main__":

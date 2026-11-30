@@ -1,12 +1,13 @@
 """Backward-compatible SQLite database migrations."""
 
 from sqlalchemy import inspect
+from backend.models import Base, MasterDataEvent
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
-def migrate_database(engine):
+def migrate_database(engine, initialize=False):
 
     if engine.dialect.name != "sqlite":
         raise RuntimeError(
@@ -21,13 +22,6 @@ def migrate_database(engine):
 
         try:
 
-            inspector = inspect(connection)
-
-            if not inspector.has_table("processing_runs"):
-                raise RuntimeError(
-                    "Processing runs table does not exist."
-                )
-
             current_version = connection.exec_driver_sql(
                 "PRAGMA user_version"
             ).scalar()
@@ -36,6 +30,13 @@ def migrate_database(engine):
                 raise RuntimeError(
                     "Database schema is newer than application."
                 )
+
+            if initialize:
+                Base.metadata.create_all(bind=connection)
+
+            inspector = inspect(connection)
+            if not inspector.has_table("processing_runs"):
+                raise RuntimeError("Processing runs table does not exist.")
 
             existing_columns = {
                 column["name"]
@@ -78,6 +79,8 @@ def migrate_database(engine):
                 "ix_processing_runs_invoice_key "
                 "ON processing_runs (invoice_key)"
             )
+
+            MasterDataEvent.__table__.create(connection, checkfirst=True)
 
             violations = connection.exec_driver_sql(
                 "PRAGMA foreign_key_check"

@@ -1,0 +1,12 @@
+# Local run and deployment preparation
+
+Use Python 3.13 on macOS or Linux. From the repository root create a venv, install requirements-dev.txt and copy .env.example to .env on first setup. Configure ACCESS_PASSCODE with a private 16–128 character value. Set GEMINI_API_KEY and GEMINI_MODEL to authorized values for live extraction. Keep secrets outside source control. Synthetic sample rehearsal works offline.
+
+    DEMO_MODE=true DATABASE_URL=sqlite:///database/payguard_workspace.db .venv/bin/streamlit run app.py
+    .venv/bin/python -m pytest -q
+
+Open http://127.0.0.1:8501 and enter the configured passcode. The first authenticated session initializes tables and seeds a fresh demo database. For a clean recording, choose a new database filename. Existing databases retain their history. Standard mode uses the configured database without automatic seeding.
+
+For any future hosted evaluation, use the platform secret store and persistent storage for SQLite and the adjacent process lock. Run one application instance and keep DEMO_RESET_ENABLED=false. Ephemeral storage can lose history after restart. Review access and bind settings before publishing. The shared login lockout can temporarily prevent every operator signing in. Request accounting is per process and resets on restart. PDF input limits bound accepted documents; parsing still runs inside the application process.
+
+Smoke check after startup: sign in, process 01 then 02 in a fresh demo, inspect audit records, sign out and confirm financial pages require login. If a genuine sample is blocked, inspect prior registrations and order balance. If Gemini fails, check the recorded attempt status, model access and quota. Linux operation and hosting provider configuration require verification on the intended target.

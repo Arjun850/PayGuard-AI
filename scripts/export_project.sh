@@ -4,7 +4,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-OUTPUT="$HOME/Desktop/PayGuard-AI-$(date +%Y%m%d-%H%M%S).zip"
+OUTPUT="${1:-PayGuard-AI-$(date +%Y%m%d-%H%M%S).zip}"
 
 python - "$OUTPUT" <<'PY'
 import subprocess
@@ -27,7 +27,7 @@ pattern = re.compile(rb"(?:AIza[0-9A-Za-z_-]{35}|A[OQ]\.[0-9A-Za-z_-]{30,})")
 blocked_dirs = {
     ".git", ".venv", "__pycache__",
     ".pytest_cache", "__MACOSX",
-    "backups", "uploads", "logs"
+    "backups", "uploads", "logs", "database", ".aws", ".codex", ".agents"
 }
 
 approved = []

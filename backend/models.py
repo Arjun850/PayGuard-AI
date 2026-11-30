@@ -230,3 +230,17 @@ class AuditLog(Base):
     created_at = Column(
         DateTime(timezone=True), default=utc_now
     )
+
+
+class MasterDataEvent(Base):
+    __tablename__ = "master_data_events"
+
+    id = Column(Integer, primary_key=True)
+    entity_type = Column(String(30), nullable=False)
+    entity_id = Column(String(150), nullable=False)
+    operation = Column(String(30), nullable=False)
+    actor = Column(String(50), nullable=False)
+    result = Column(String(20), nullable=False)
+    before_json = Column(Text)
+    after_json = Column(Text, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)

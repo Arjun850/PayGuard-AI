@@ -2,6 +2,7 @@
 import json
 import hashlib
 from pathlib import Path
+from backend.config import MAX_UPLOAD_MB
 
 import pymupdf
 from google.genai import types
@@ -35,9 +36,11 @@ def extract_pdf_text(file_path):
 
 
 def calculate_file_hash(file_path):
-    return hashlib.sha256(
-        Path(file_path).read_bytes()
-    ).hexdigest()
+    path = Path(file_path)
+    if path.stat().st_size > MAX_UPLOAD_MB * 1024 * 1024:
+        raise ValueError("Invoice exceeds the upload size limit.")
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
 
 
 def extract_invoice(file_path):
@@ -113,6 +116,12 @@ EXTRACTION RULES:
         exact_decimal=True,
     )
 
+    return finalize_extraction(file_path, document, extracted_data, ai_metadata)
+
+
+def finalize_extraction(file_path, document, extracted_data, ai_metadata):
+    """Apply the same schema, provenance and source checks in both modes."""
+    invoice_text = document["text"]
     extracted_data = normalize_invoice(extracted_data)
 
     if document["method"] == "PDF_TEXT":

@@ -52,9 +52,7 @@ def init_db():
                 "Database migration supports SQLite only."
             )
 
-        Base.metadata.create_all(bind=engine)
-
-        return migrate_database(engine)
+        return migrate_database(engine, initialize=True)
 
 
 @contextmanager

@@ -40,7 +40,7 @@ def test_migration_adds_columns(legacy_engine):
     result = migrate_database(legacy_engine)
 
     assert result["status"] == "SUCCESS"
-    assert result["schema_version"] == 2
+    assert result["schema_version"] == 3
     assert len(result["added_columns"]) == 4
 
 
@@ -102,7 +102,7 @@ def test_schema_version_updated(legacy_engine):
             "PRAGMA user_version"
         ).scalar()
 
-    assert version == 2
+    assert version == 3
 
 
 def test_invoice_key_index_created(legacy_engine):
@@ -155,7 +155,11 @@ def test_fresh_database_compatible(tmp_path):
 
         assert result["status"] == "SUCCESS"
         assert result["added_columns"] == []
-        assert len(inspect(engine).get_table_names()) == 8
+        assert set(inspect(engine).get_table_names()) == {
+            "vendors", "purchase_orders", "purchase_order_items", "goods_receipts",
+            "invoices", "invoice_items", "processing_runs", "audit_logs",
+            "master_data_events",
+        }
 
     finally:
 

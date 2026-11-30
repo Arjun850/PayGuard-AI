@@ -1,5 +1,4 @@
 import os
-import math
 import json
 import hashlib
 import tempfile
@@ -11,9 +10,13 @@ import streamlit as st
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
-import pymupdf
+from html import escape
 
 from dotenv import load_dotenv
+
+from backend.display_safety import csv_cell, display_text, masked_report, safe_filename
+from backend.document_reader import DocumentError, inspect_pages, open_invoice_document, render_page
+from ui.style import WORKSPACE_CSS
 
 from backend.config import (
     DEMO_MODE,
@@ -52,6 +55,17 @@ from backend.access_control import (
     session_token,
     session_authorized,
 )
+
+
+st.html(WORKSPACE_CSS)
+
+
+def navigate(page):
+    st.session_state["workspace_page"] = page
+
+
+def sign_out():
+    st.session_state.clear()
 
 
 @st.fragment(run_every=1)
@@ -107,7 +121,8 @@ def require_application_access():
     ):
         return
 
-    st.session_state.pop("access_token", None)
+    if "access_token" in st.session_state:
+        sign_out()
 
     st.title("PayGuard AI")
 
@@ -115,7 +130,7 @@ def require_application_access():
         "Intelligent Accounts Payable Verification"
     )
 
-    st.subheader("Secure Application Access")
+    st.subheader("Sign in to your AP workspace")
 
     remaining = ACCESS_GATE.remaining_lockout()
 
@@ -127,6 +142,7 @@ def require_application_access():
 
     with st.form(
         "application_access",
+        width=480,
         clear_on_submit=True,
     ):
 
@@ -194,10 +210,7 @@ if recovery_result.get("recovered_count", 0):
         "processing run(s) recovered. Review invoice history."
     )
 
-if DEMO_MODE:
-    st.sidebar.caption(
-        "DEMO MODE | Synthetic financial data"
-    )
+
 
 
 
@@ -215,83 +228,7 @@ DECISION_COLORS = {
 # CUSTOM STYLING
 # --------------------------------------------------
 
-st.markdown("""
-<style>
 
-.stApp {
-    background-color: #0B1120;
-    color: #F1F5F9;
-}
-
-[data-testid="stSidebar"] {
-    background-color: #111827;
-    border-right: 1px solid #263449;
-}
-
-[data-testid="stMetric"] {
-    background-color: #172235;
-    border: 1px solid #263449;
-    padding: 18px;
-    border-radius: 14px;
-    min-height: 110px;
-}
-
-[data-testid="stMetricValue"] {
-    color: #F8FAFC;
-    font-size: 1.65rem;
-}
-
-[data-testid="stMetricValue"] > div {
-    white-space: normal !important;
-    overflow-wrap: anywhere;
-}
-
-[data-testid="stMetricLabel"] {
-    color: #94A3B8;
-}
-
-.stButton > button {
-    background-color: #2563EB;
-    color: white;
-    border: none;
-    border-radius: 8px;
-    font-weight: 600;
-    min-height: 46px;
-}
-
-.stButton > button:hover {
-    background-color: #1D4ED8;
-    color: white;
-}
-
-[data-testid="stFileUploader"] {
-    background-color: #172235;
-    padding: 16px;
-    border: 1px solid #263449;
-    border-radius: 12px;
-}
-
-[data-testid="stExpander"] {
-    border: 1px solid #263449;
-    border-radius: 10px;
-}
-
-[data-testid="stDataFrame"] {
-    border-radius: 10px;
-}
-
-h1, h2, h3 {
-    color: #F1F5F9;
-}
-
-.block-container {
-    padding-top: 2rem;
-    padding-bottom: 3rem;
-    max-width: 1600px;
-}
-
-</style>
-""", unsafe_allow_html=True)
 
 
 # --------------------------------------------------
@@ -406,6 +343,7 @@ def get_history_rows(history):
         rows.append({
             "Run ID": record["run_id"],
             "Filename": record["filename"],
+            "Mode": result.get("processing_mode", "Historical run"),
             "Invoice Number": (
                 invoice.get("invoice_number") or "N/A"
             ),
@@ -427,7 +365,7 @@ def get_history_rows(history):
 
 
 def render_plain_text(*values):
-    st.text(" ".join(str(value) for value in values))
+    st.text(display_text(" ".join(str(value) for value in values)))
 
 
 def render_plain_warning(*values):
@@ -501,7 +439,7 @@ def download_report(result):
         character if character.isalnum()
         or character in "-_"
         else "_"
-        for character in str(invoice_number)
+        for character in str(invoice_number)[:80]
     )
 
     st.download_button(
@@ -591,7 +529,7 @@ def render_extraction_evidence(result):
                     for field, value in checks.items()
                 ],
                 hide_index=True,
-                use_container_width=True,
+                width="stretch",
             )
 
         st.write(
@@ -630,7 +568,7 @@ def render_extraction_evidence(result):
                 st.dataframe(
                     rows,
                     hide_index=True,
-                    use_container_width=True,
+                    width="stretch",
                 )
 
 
@@ -672,6 +610,11 @@ def render_ai_execution(result):
                 continue
 
             st.markdown(f"**{label}**")
+
+            if metadata.get("status") == "LOCAL_REHEARSAL":
+                st.info("Local sample extraction · zero provider requests.")
+                render_plain_text("Field source", metadata.get("field_source", "Packaged sample"))
+                continue
 
             if metadata.get("status") == "AI_UNAVAILABLE":
                 st.error(
@@ -982,13 +925,12 @@ def render_modified_duplicate_evidence(result):
         "require human verification before payment."
     )
 
-    for match in matches:
+    for match_index, match in enumerate(matches, 1):
 
         evidence = match.get("evidence") or {}
 
         with st.expander(
-            "Similar invoice: "
-            + str(match.get("existing_invoice_number")),
+            f"Similar invoice {match_index}",
             expanded=True,
         ):
 
@@ -1044,7 +986,7 @@ def render_modified_duplicate_evidence(result):
                     },
                 ],
                 hide_index=True,
-                use_container_width=True,
+                width="stretch",
             )
 
             st.caption(
@@ -1074,15 +1016,16 @@ def render_three_way_matching(result):
         "are displayed."
     )
 
-    for line in lines:
+    for line_index, line in enumerate(lines, 1):
 
         currency = line.get("currency", "INR")
 
         with st.expander(
-            f"{line['item_code']} - {line['description']}",
+            f"Order line {line_index}",
             expanded=True,
         ):
 
+            render_plain_text(line["item_code"], "·", line["description"])
             fig = go.Figure()
 
             fig.add_trace(go.Bar(
@@ -1129,7 +1072,7 @@ def render_three_way_matching(result):
 
             st.plotly_chart(
                 fig,
-                use_container_width=True,
+                width="stretch", key=f"three_way_{result['run_id']}_{line_index}",
             )
 
             col1, col2, col3 = st.columns(3)
@@ -1176,7 +1119,7 @@ def render_three_way_matching(result):
                     },
                 ],
                 hide_index=True,
-                use_container_width=True,
+                width="stretch",
             )
 
             if line["shortage_quantity"] > 0:
@@ -1247,7 +1190,7 @@ def render_supplier_email(result):
             "master, not the uploaded invoice."
         )
 
-        st.write("**To:**", draft["recipient"])
+        render_plain_text("To", draft["recipient"])
 
         run_id = str(result.get("run_id", "current"))
 
@@ -1327,13 +1270,13 @@ def render_po_suggestions(result):
         score = suggestion["match_score"]
 
         with st.expander(
-            f"#{rank} - {suggestion['po_number']} | "
-            f"Match score: {score}/100",
+            f"Candidate {rank} · Match score {score}/100",
             expanded=(rank == 1),
         ):
 
             col1, col2, col3 = st.columns(3)
 
+            render_plain_text("Purchase order", suggestion["po_number"])
             col1.metric(
                 "Match Score",
                 f"{score}/100",
@@ -1365,7 +1308,7 @@ def render_po_suggestions(result):
                     suggestion["score_breakdown"].items()
                 ],
                 hide_index=True,
-                use_container_width=True,
+                width="stretch",
             )
 
             st.markdown("**Availability Checks**")
@@ -1396,7 +1339,7 @@ def render_po_suggestions(result):
                 st.dataframe(
                     suggestion["line_evidence"],
                     hide_index=True,
-                    use_container_width=True,
+                    width="stretch",
                 )
 
             if suggestion.get("quantity_evidence"):
@@ -1406,7 +1349,7 @@ def render_po_suggestions(result):
                 st.dataframe(
                     suggestion["quantity_evidence"],
                     hide_index=True,
-                    use_container_width=True,
+                    width="stretch",
                 )
 
             st.caption(
@@ -1417,9 +1360,13 @@ def render_po_suggestions(result):
 
 def render_result(result):
 
+    result = masked_report(result)
+
     st.divider()
 
     st.subheader("Invoice Verification Report")
+    if result.get("processing_mode") == "LOCAL_REHEARSAL":
+        st.info("Local sample rehearsal · Gemini was off for this run.")
 
     if result.get("status") == "FAILED":
 
@@ -1984,42 +1931,19 @@ def render_result(result):
 
 with st.sidebar:
 
-    st.title("🛡️ PayGuard AI")
-
-    st.caption(
-        "Intelligent Accounts Payable Protection"
-    )
-
-    st.divider()
-
+    st.header("PayGuard AI")
+    st.caption("Accounts payable workspace")
+    if DEMO_MODE:
+        st.badge("Synthetic demo data", color="green")
     page = st.radio(
-        "WORKSPACE",
-        [
-            "Overview",
-            "Process Invoice",
-            "Invoice History",
-            "Audit Logs",
-            "About System"
-        ]
+        "Workspace",
+        ["Overview", "Process Invoice", "Review & Exceptions", "Invoice History",
+         "Vendor Management", "Purchase Orders", "Goods Receipts", "Business Data Import",
+         "Audit Logs", "About System"],
+        key="workspace_page",
     )
-
     st.divider()
-
-    st.success("● Application Online")
-
-    st.caption("AI Engine: Google Gemini")
-    st.caption("Database: SQLite")
-    st.caption("Version: 1.0.0")
-
-    st.divider()
-
-    st.caption(
-        "Financial Intelligence • Risk Prevention"
-    )
-
-    st.caption(
-        "Educational prototype"
-    )
+    st.button("Sign out", on_click=sign_out, icon=":material/logout:")
 
     if DEMO_MODE and DEMO_RESET_ENABLED:
 
@@ -2091,14 +2015,29 @@ with st.sidebar:
 
 if page == "Overview":
 
-    st.title("Financial Intelligence Dashboard")
-
-    st.caption(
-        "Monitor invoice verification, financial risk "
-        "and payment recommendations."
-    )
+    st.title("Accounts payable overview")
+    st.caption("Track invoice decisions, review exceptions and reconcile reported exposure.")
+    primary, secondary, _ = st.columns([1, 1, 2])
+    primary.button("Process an invoice", type="primary", on_click=navigate, args=("Process Invoice",), width="stretch")
+    secondary.button("Review exceptions", on_click=navigate, args=("Review & Exceptions",), width="stretch")
 
     history = get_processing_history(limit=10000)
+    if not history:
+        from backend.database import get_db
+        from backend.models import GoodsReceipt, PurchaseOrder, Vendor
+        from sqlalchemy import func, select
+
+        st.subheader("Procurement records")
+        with get_db() as db:
+            for col, model, label in zip(st.columns(3), (Vendor, PurchaseOrder, GoodsReceipt),
+                                         ("Registered vendors", "Purchase orders", "Goods receipts")):
+                col.metric(label, db.scalar(select(func.count()).select_from(model)))
+        with st.container(border=True):
+            st.subheader("Verify your first invoice")
+            st.write("Choose a PDF to compare its prices, quantities and bank details with your procurement records.")
+            if DEMO_MODE:
+                st.caption("For a first run, choose the genuine invoice from the sample library.")
+        st.stop()
 
     completed = [
         record for record in history
@@ -2146,7 +2085,7 @@ if page == "Overview":
 
     col4.metric(
         "Average Risk Score",
-        f"{average_risk:.1f}/100"
+        f"{average_risk:.1f}/100" if scores else "—"
     )
 
     a, b, c = st.columns(3)
@@ -2220,12 +2159,12 @@ if page == "Overview":
             chart_data = pd.DataFrame([
                 {
                     "Invoice": (
-                        str(
+                        escape(display_text(
                             result.get(
                                 "invoice", {}
                             ).get("invoice_number")
-                            or "N/A"
-                        )
+                            or "N/A", 70
+                        ))
                         + " · "
                         + result["run_id"][:6]
                     ),
@@ -2305,38 +2244,35 @@ if page == "Overview":
 
 elif page == "Process Invoice":
 
-    st.title("Intelligent Invoice Processing")
+    st.title("Process an invoice")
+    st.caption("Check a supplier invoice against its order, deliveries and previous billings.")
+    source = "Upload PDF"
+    rehearsal = False
+    file_data = None
+    filename = None
+    if DEMO_MODE:
+        source = st.radio("Document source", ["Upload PDF", "Sample library"], horizontal=True)
+    if source == "Sample library":
+        folder = Path(__file__).resolve().parent / "sample_invoices"
+        samples = sorted(folder.glob("[0-9][0-9]_*.pdf"))
+        sample = st.selectbox("Sample invoice", samples, format_func=lambda p: p.stem.replace("_", " ").title())
+        method = st.radio("Extraction", ["Live Gemini", "Local rehearsal"], horizontal=True)
+        rehearsal = method == "Local rehearsal"
+        if rehearsal:
+            st.info("Packaged PDFs use local template extraction. The scan uses a supplied transcription. "
+                    "Gemini is off. This run updates the demo history and available PO balance.")
+        if sample:
+            filename, file_data = sample.name, sample.read_bytes()
+    else:
+        uploaded = st.file_uploader("Upload invoice PDF", type=["pdf"], help=f"Maximum {MAX_UPLOAD_MB} MB.")
+        if uploaded is not None:
+            filename, file_data = safe_filename(uploaded.name), uploaded.getvalue()
 
-    st.caption(
-        "Upload an invoice PDF for automated financial "
-        "verification and AI-powered risk assessment."
-    )
-
-    uploaded_file = st.file_uploader(
-        "Upload Invoice PDF",
-        type=["pdf"],
-        accept_multiple_files=False,
-        help=f"Maximum file size: {MAX_UPLOAD_MB} MB"
-    )
-
-    if uploaded_file is None:
-
+    if file_data is None:
         st.session_state.pop("latest_result", None)
         st.session_state.pop("current_upload_id", None)
-
-        st.info(
-            "Upload an invoice PDF to begin verification."
-        )
-
     else:
-
-        file_data = uploaded_file.getvalue()
-
-        upload_id = (
-            uploaded_file.name
-            + ":"
-            + hashlib.sha256(file_data).hexdigest()
-        )
+        upload_id = f"{source}:{rehearsal}:{filename}:{hashlib.sha256(file_data).hexdigest()}"
 
         # Clear stale results when a new file is uploaded.
 
@@ -2374,88 +2310,19 @@ elif page == "Process Invoice":
 
             try:
 
-                with pymupdf.open(
-                    stream=file_data,
-                    filetype="pdf"
-                ) as document:
-
-                    if document.needs_pass:
-
-                        st.error(
-                            "Password-protected PDFs "
-                            "are not supported."
-                        )
-
-                        st.stop()
-
-                    if not document.is_pdf or document.is_repaired:
-                        st.error(
-                            "Invalid or damaged PDF document."
-                        )
-                        st.stop()
-
+                with open_invoice_document(file_data) as document:
+                    inspect_pages(document)
                     total_pages = len(document)
+                    st.caption(f"{total_pages} page{'s' if total_pages != 1 else ''}")
+                    selected_page = st.number_input(
+                        "Preview page", min_value=1, max_value=total_pages, value=1,
+                        step=1, key=f"preview_{upload_id}"
+                    ) if total_pages > 1 else 1
+                    st.image(render_page(document[int(selected_page) - 1], 1.3), width="stretch")
 
-                    if total_pages > 50:
-                        st.error(
-                            "PDF exceeds the 50-page limit."
-                        )
-                        st.stop()
-
-                    if total_pages == 0:
-
-                        st.error(
-                            "The PDF contains no pages."
-                        )
-
-                        st.stop()
-
-                    st.caption(
-                        f"Total pages: {total_pages}"
-                    )
-
-                    selected_page = 1
-
-                    if total_pages > 1:
-
-                        selected_page = st.number_input(
-                            "Preview page",
-                            min_value=1,
-                            max_value=total_pages,
-                            value=1,
-                            step=1,
-                            key=f"preview_{upload_id}"
-                        )
-
-                    pdf_page = document[
-                        int(selected_page) - 1
-                    ]
-
-                    width = pdf_page.rect.width
-                    height = pdf_page.rect.height
-
-                    if (
-                        not math.isfinite(width)
-                        or not math.isfinite(height)
-                        or min(width, height) <= 0
-                    ):
-                        st.error("Invalid PDF page dimensions.")
-                        st.stop()
-
-                    scale = min(
-                        1.3,
-                        1800 / max(width, height)
-                    )
-
-                    pixmap = pdf_page.get_pixmap(
-                        matrix=pymupdf.Matrix(scale, scale)
-                    )
-
-                    st.image(
-                        pixmap.tobytes("png"),
-                        width="stretch"
-                    )
-
+            except DocumentError as exc:
+                st.error(str(exc))
+                st.stop()
             except Exception:
 
                 st.error(
@@ -2471,7 +2338,7 @@ elif page == "Process Invoice":
 
             render_plain_text(
                 "Filename:",
-                uploaded_file.name
+                filename
             )
 
             st.write(
@@ -2479,33 +2346,10 @@ elif page == "Process Invoice":
                 f"{len(file_data) / 1024:.2f} KB"
             )
 
-            st.markdown("**Verification Workflow**")
-
-            stages = [
-                "File Verification",
-                "AI Invoice Extraction",
-                "Financial Validation",
-                "Three-way Matching",
-                "Duplicate Detection",
-                "Financial Risk Assessment",
-                "AI Exception Resolution",
-                "Database Registration",
-                "Final Payment Decision"
-            ]
-
-            for index, stage in enumerate(
-                stages,
-                start=1
-            ):
-
-                st.write(f"{index}. {stage}")
-
-            st.divider()
-
-            st.caption(
-                "Invoice text is processed using "
-                "Google Gemini. Use authorized demo data."
-            )
+            st.write("PayGuard checks the extracted fields, reconciles amounts, matches the purchase order "
+                     "and goods receipts, and searches for duplicates before registration.")
+            if not rehearsal:
+                st.caption("Live extraction sends invoice text or page images to Google Gemini. Use authorized documents.")
 
             if st.button(
                 "Analyze Invoice",
@@ -2526,7 +2370,7 @@ elif page == "Process Invoice":
 
                         live_stages = {
                             "UPLOAD": "File verification",
-                            "EXTRACTION": "AI invoice extraction",
+                            "EXTRACTION": "Invoice extraction",
                             "VALIDATION": "Financial validation",
                             "MATCHING": "Three-way matching",
                             "DUPLICATE_DETECTION": "Duplicate detection",
@@ -2615,9 +2459,7 @@ elif page == "Process Invoice":
 
                         with tempfile.TemporaryDirectory() as folder:
 
-                            safe_name = Path(
-                                uploaded_file.name
-                            ).name
+                            safe_name = safe_filename(filename)
 
                             file_path = (
                                 Path(folder) / safe_name
@@ -2628,6 +2470,7 @@ elif page == "Process Invoice":
                             result = process_invoice(
                                 file_path,
                                 on_stage=update_live_stage,
+                                rehearsal=rehearsal,
                             )
 
                             st.session_state[
@@ -2659,11 +2502,8 @@ elif page == "Process Invoice":
                                 expanded=True
                             )
 
-                except Exception as error:
-
-                    st.error(
-                        f"Processing error: {error}"
-                    )
+                except Exception:
+                    st.error("Verification stopped. Check Invoice History for the recorded stage and retry.")
 
         if "latest_result" in st.session_state:
 
@@ -2804,16 +2644,7 @@ elif page == "Invoice History":
                 include=["object", "string"]
             ).columns:
 
-                export_data[column] = export_data[column].map(
-                    lambda value: (
-                        "'" + value
-                        if isinstance(value, str)
-                        and value.lstrip().startswith(
-                            ("=", "+", "-", "@")
-                        )
-                        else value
-                    )
-                )
+                export_data[column] = export_data[column].map(csv_cell)
 
             st.download_button(
                 "Export History (CSV)",
@@ -2861,7 +2692,12 @@ elif page == "Invoice History":
 
 elif page == "Audit Logs":
 
-    st.title("Financial Audit Trail")
+    st.title("Audit logs")
+    audit_scope = st.radio("Audit records", ["Invoice verification", "Master data changes"], horizontal=True)
+    if audit_scope == "Master data changes":
+        from ui.business import render_master_audit
+        render_master_audit()
+        st.stop()
 
     st.caption(
         "Review the chronological record of invoice "
@@ -2902,6 +2738,7 @@ elif page == "Audit Logs":
             selected_record.get("result") or {}
         )
 
+        trail = masked_report(trail, (selected_result.get("invoice") or {}).get("bank_account"))
         a, b, c = st.columns(3)
 
         a.metric(
@@ -2940,6 +2777,14 @@ elif page == "Audit Logs":
 # --------------------------------------------------
 # PAGE 5: ABOUT SYSTEM
 # --------------------------------------------------
+
+elif page == "Review & Exceptions":
+    from ui.review import render_review
+    render_review(navigate)
+
+elif page in {"Vendor Management", "Purchase Orders", "Goods Receipts", "Business Data Import"}:
+    from ui.business import render_business_page
+    render_business_page(page)
 
 elif page == "About System":
 
@@ -3029,8 +2874,8 @@ Verification Report & Audit Trail
     - Risk scores are rule-based indicators.
     - AI recommendations require human verification.
     - Invoice text is processed using Google Gemini.
-    - Scanned image-only invoices may require OCR,
-      which is not currently implemented.
+    - Gemini Vision reads image-only invoices. These require independent human verification.
+    - Authorized operators maintain vendors, orders and deliveries. Review actions are recorded in the audit trail.
 
     This application is an educational prototype.
     """)

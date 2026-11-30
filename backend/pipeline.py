@@ -437,7 +437,7 @@ def save_invoice(
         return record.id, "Invoice saved successfully."
 
 
-def process_invoice(file_path, on_stage=None):
+def process_invoice(file_path, on_stage=None, *, rehearsal=False):
 
     from backend.processing_lock import processing_guard
 
@@ -451,10 +451,11 @@ def process_invoice(file_path, on_stage=None):
         return _process_invoice(
             file_path,
             on_stage=on_stage,
+            rehearsal=rehearsal,
         )
 
 
-def _process_invoice(file_path, on_stage=None):
+def _process_invoice(file_path, on_stage=None, *, rehearsal=False):
 
     file_path = Path(file_path)
 
@@ -469,6 +470,7 @@ def _process_invoice(file_path, on_stage=None):
     result = {
         "run_id": run_id,
         "filename": file_path.name,
+        "processing_mode": "LOCAL_REHEARSAL" if rehearsal else "LIVE_GEMINI",
         "status": "PROCESSING"
     }
 
@@ -586,7 +588,12 @@ def _process_invoice(file_path, on_stage=None):
 
         start_stage("EXTRACTION")
 
-        invoice = extract_invoice(file_path)
+        if rehearsal:
+            from backend.rehearsal import extract_packaged_invoice
+
+            invoice = extract_packaged_invoice(file_path)
+        else:
+            invoice = extract_invoice(file_path)
 
         # Use the independently calculated file hash.
         invoice["file_hash"] = file_hash
@@ -748,7 +755,8 @@ def _process_invoice(file_path, on_stage=None):
             validation,
             matching,
             duplicate,
-            risk
+            risk,
+            **({"local_only": True} if rehearsal else {}),
         )
 
         result["resolution"] = resolution
