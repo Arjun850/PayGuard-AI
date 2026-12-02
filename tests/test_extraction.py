@@ -1,3 +1,4 @@
+from decimal import Decimal
 import json
 
 import pymupdf
@@ -309,3 +310,18 @@ def test_bundled_invoice_inferred_values_removed(
     ]["subtotal"]["status"] == (
         "NOT_EXPLICITLY_REPORTED"
     )
+
+
+def test_excessive_provider_text_is_rejected():
+    with pytest.raises(ValueError):
+        normalize_invoice({"invoice_number": "x" * 4001})
+
+
+@pytest.mark.parametrize("value", [10**24, Decimal("1e100000"), Decimal("1e-100000")])
+def test_extreme_numbers_fail_before_matching(value):
+    with pytest.raises(ValueError):
+        normalize_invoice({"total_amount":value})
+
+
+def test_supported_numeric_exponent_preserves_value():
+    assert Decimal(normalize_invoice({"subtotal":Decimal("2e2")})["subtotal"])==200

@@ -86,6 +86,8 @@ def normalize_text(value):
     if not isinstance(value, str):
         raise ValueError("Invalid extracted text field.")
 
+    if len(value) > 4000 or any(ord(c) < 32 and c not in "\n\t" for c in value):
+        raise ValueError("Extracted field exceeds the supported text format.")
     return value
 
 
@@ -98,6 +100,8 @@ def normalize_number(value):
         raise ValueError("Boolean is not a financial number.")
 
     if isinstance(value, int):
+        if abs(value) > (1 << 63) - 1:
+            raise ValueError("Extracted number exceeds supported storage limits.")
         return value
 
     if isinstance(value, (Decimal, float)):
@@ -109,6 +113,9 @@ def normalize_number(value):
 
         if not decimal_value.is_finite():
             raise ValueError("Non-finite financial number.")
+
+        if decimal_value.copy_abs() > (1 << 63) - 1 or decimal_value.as_tuple().exponent < -100:
+            raise ValueError("Extracted number exceeds supported storage or precision limits.")
 
         # Preserve exact precision in JSON and database reports.
         # Financial validation converts this back to Decimal.

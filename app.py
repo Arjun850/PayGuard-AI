@@ -1772,6 +1772,9 @@ def render_result(result):
     with tab4:
 
         st.subheader("Intelligent Exception Resolution")
+        if resolution.get("generated_by") == "GEMINI_AI" and decision != "PAYMENT_READY":
+            st.warning("Payment is restricted by the verification decision. Independently verify "
+                       "the following AI-generated explanation and suggested investigation steps.")
 
         display_resolution = resolution.copy()
 

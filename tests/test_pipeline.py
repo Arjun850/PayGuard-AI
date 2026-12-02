@@ -2326,3 +2326,12 @@ def test_review_rejection_preserves_duplicate_controls(setup_pipeline, pdf_file)
     again = pipeline.process_invoice(pdf_file)
     assert again["decision"] == "BLOCKED"
     assert count_records(Invoice) == 1
+
+
+def test_insufficient_monetary_balance_in_po_suggestion(setup_pipeline):
+    from backend.matching import match_invoice
+    setup_pipeline["po_number"] = None
+    setup_pipeline["total_amount"] = 999999
+    suggestions = match_invoice(setup_pipeline)["po_suggestions"]
+    assert suggestions and not suggestions[0]["balance_sufficient"]
+    assert suggestions[0]["score_breakdown"]["monetary_balance"] == 0

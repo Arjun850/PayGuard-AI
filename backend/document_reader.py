@@ -70,7 +70,13 @@ def inspect_pages(document):
         if total_length > MAX_TEXT_CHARACTERS:
             raise DocumentError("Invoice text exceeds processing limit.")
         page_texts.append(text)
-        if not text or (len(text) < 80 and page.get_images()):
+        # OCR-layer PDFs can contain readable text plus a different full-page raster.
+        # Send the visible page through the same review-only path as image-only scans.
+        image_dominates = any(
+            (pymupdf.Rect(info["bbox"]) & page.cropbox).get_area() >= page.cropbox.get_area() * 0.8
+            for info in page.get_image_info()
+        )
+        if not text or image_dominates or (len(text) < 80 and page.get_images()):
             requires_vision = True
 
     if requires_vision and len(document) > MAX_VISION_PAGES:

@@ -14,3 +14,5 @@ Use a fresh, dedicated demo database and the existing workspace passcode. Sign i
 Interview alternatives include a changed bank in 06, partial delivery in 04 and a missing PO in 05. For image-only documents the lack of independent text verification sets a human-review floor.
 
 [Technical interview notes](interview.md)
+
+For the frozen build, start with a fresh synthetic demo database. Use 01 before 02, then show 04 for partial delivery or 06 for a genuine bank discrepancy. Sample 11 illustrates why a matching bank account on a scan still requires review. If the provider is unavailable, label any sample-library rehearsal explicitly as offline. The automated walkthrough verifies the sequence. The candidate still needs to narrate and time the final recording.

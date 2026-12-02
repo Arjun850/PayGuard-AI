@@ -42,3 +42,20 @@ def test_review_rejects_resolved_or_ineligible_run(case):
         db.scalar(select(ProcessingRun)).superseded = True
     with pytest.raises(ValueError):
         record_review(case, "REQUEST_CORRECTION", "Another copy")
+
+
+def test_concurrent_rejections_only_one_persists(case):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    gate = Barrier(2)
+    def reject(_):
+        gate.wait(timeout=5)
+        try:
+            record_review(case,"REJECT_SUBMISSION","Duplicate confirmed")
+            return True
+        except ValueError:
+            return False
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(reject,range(2))) == [False,True]
+    with get_db() as db:
+        assert len(db.scalars(select(AuditLog)).all()) == 1

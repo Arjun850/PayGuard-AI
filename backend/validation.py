@@ -93,7 +93,10 @@ def validate_invoice(invoice):
     for index, item in enumerate(items, start=1):
 
         try:
-            quantity = to_decimal(item.get("quantity"))
+            raw_quantity = item.get("quantity")
+            if isinstance(raw_quantity, str) and ("%" in raw_quantity or "₹" in raw_quantity):
+                raise ValueError("Quantity must be expressed in units.")
+            quantity = to_decimal(raw_quantity)
 
             unit_price = monetary_value(
                 item.get("unit_price"),

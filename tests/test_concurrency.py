@@ -252,3 +252,107 @@ def test_concurrent_valid_invoices_allowed(concurrent_db):
         assert db.scalar(
             select(func.sum(InvoiceItem.quantity))
         ) == 20
+
+
+@pytest.mark.parametrize("limited", ["quantity", "money"])
+def test_concurrent_single_balance_limit(concurrent_db, limited):
+    # Individually valid invoices of different amounts avoid heuristic duplicate flags.
+    with database.get_db() as db:
+        if limited == "quantity":
+            db.get(PurchaseOrder, 1).total_amount = 5000000
+        else:
+            db.get(PurchaseOrder, 1).total_amount = 1800000
+    q1, q2 = (11, 13) if limited == "quantity" else (8, 9)
+    results = register_simultaneously([make_invoice("A", q1, "a"*64), make_invoice("B", q2, "b"*64)])
+    assert sum(result[0] is not None for result in results) == 1
+    with database.get_db() as db:
+        assert db.scalar(select(func.sum(Invoice.total_amount))) in {q1*118000, q2*118000}
+
+
+@pytest.mark.parametrize("model,status", [(PurchaseOrder, "CLOSED"), (Vendor, "INACTIVE")])
+def test_state_change_before_registration(concurrent_db, model, status):
+    invoice = make_invoice("STALE", 3, "a"*64)
+    validation = validate_invoice(invoice)
+    matching = match_invoice(invoice)
+    duplicate = detect_duplicate(invoice, 1, 1)
+    risk = calculate_risk(invoice, validation, matching, duplicate)
+    assert risk["decision"] == "PAYMENT_READY"
+    with database.get_db() as db:
+        db.get(model, 1).status = status
+    assert pipeline.save_invoice(invoice, validation, matching, duplicate, risk)[0] is None
+    with database.get_db() as db:
+        assert db.scalar(select(func.count(Invoice.id))) == 0
+
+
+def test_item_insert_failure_rolls_back_header(concurrent_db):
+    from sqlalchemy.exc import OperationalError
+    invoice = make_invoice("ROLLBACK", 4, "c"*64)
+    validation = validate_invoice(invoice)
+    match = match_invoice(invoice)
+    dup = detect_duplicate(invoice, 1, 1)
+    risk = calculate_risk(invoice, validation, match, dup)
+    @event.listens_for(concurrent_db, "before_cursor_execute")
+    def interrupt(conn, cursor, statement, parameters, context, executemany):
+        if statement.startswith("INSERT INTO invoice_items"):
+            raise OperationalError("interrupted", {}, Exception("simulated"))
+    with pytest.raises(OperationalError):
+        pipeline.save_invoice(invoice, validation, match, dup, risk)
+    with database.get_db() as db:
+        assert db.scalar(select(func.count(Invoice.id)))==0
+        assert db.scalar(select(func.count(InvoiceItem.id)))==0
+
+
+def test_locked_writer_cannot_register_partial_rows(concurrent_db):
+    from sqlalchemy.exc import OperationalError
+    invoice=make_invoice("LOCKED",2,"f"*64)
+    validation=validate_invoice(invoice)
+    matching=match_invoice(invoice)
+    dup=detect_duplicate(invoice,1,1)
+    risk=calculate_risk(invoice,validation,matching,dup)
+    @event.listens_for(concurrent_db,"checkout")
+    def short_timeout(conn, record, proxy):
+        conn.execute("pragma busy_timeout = 20")
+    with concurrent_db.connect() as holder:
+        holder.exec_driver_sql("BEGIN IMMEDIATE")
+        with pytest.raises(OperationalError):
+            pipeline.save_invoice(invoice,validation,matching,dup,risk)
+        holder.rollback()
+    with database.get_db() as db:
+        assert db.scalar(select(func.count(Invoice.id)))==0
+
+
+def test_process_exit_between_header_and_line_is_atomic(concurrent_db):
+    """The child owns only a throwaway transaction on this test's database."""
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    source = """
+import os
+from sqlalchemy import event
+from backend import database, pipeline
+from backend.validation import validate_invoice
+from backend.matching import match_invoice
+from backend.duplicate_detection import detect_duplicate
+from backend.risk_engine import calculate_risk
+from tests.test_concurrency import make_invoice
+candidate=make_invoice("CRASH", 2, "c"*64)
+checks=validate_invoice(candidate)
+match=match_invoice(candidate)
+dup=detect_duplicate(candidate,1,1)
+risk=calculate_risk(candidate,checks,match,dup)
+@event.listens_for(database.engine, "before_cursor_execute")
+def interrupt(conn,cursor,statement,params,context,many):
+    if statement.startswith("INSERT INTO invoice_items"):
+        os._exit(17)
+pipeline.save_invoice(candidate,checks,match,dup,risk)
+"""
+    env = dict(os.environ, DATABASE_URL=str(concurrent_db.url), DEMO_MODE="false")
+    child = subprocess.run([sys.executable, "-c", source], env=env,
+                           cwd=Path(__file__).resolve().parents[1], timeout=20)
+    assert child.returncode == 17
+    with database.get_db() as db:
+        assert db.scalar(select(func.count(Invoice.id))) == 0
+        assert db.scalar(select(func.count(InvoiceItem.id))) == 0
+        assert db.connection().exec_driver_sql("PRAGMA integrity_check").scalar() == "ok"

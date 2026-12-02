@@ -20,3 +20,5 @@ From a new extraction of the ZIP, use a local Python 3.13 installation:
     cp .env.example .env
 
 Set a new ACCESS_PASSCODE before opening the workspace. Live runs need a Gemini API key and an enabled model. The fallback model settings are optional. MAX_UPLOAD_MB defaults to 5, GEMINI_REQUEST_LIMIT to 100, and the dedicated demo reset is disabled by default. On first login allow time for schema initialization and synthetic seeding. For the recording, use a new SQLite filename and leave existing histories intact.
+
+For the reviewed local release, bind Streamlit to 127.0.0.1 and use the synthetic demo database. Keep the credential file outside the distributable. Check the local /_stcore/health endpoint after startup. The release review covers local SQLite. Target-host persistence, access control and recovery need separate verification before hosting.

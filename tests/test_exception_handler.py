@@ -264,3 +264,11 @@ def test_fallback_preserves_risk_evidence(
     assert "Bank details mismatch." in result["root_cause"]
     assert result["priority"] == "CRITICAL"
     assert "Do not release payment" in result["recommended_action"]
+
+def test_contradictory_explanation_cannot_release_payment(data, ai_response, mock_client):
+    ai_response["summary"] = "The invoice is eligible for payment."
+    set_response(mock_client, ai_response)
+    result = run_handler(data)
+    assert result["summary"] == ai_response["summary"]
+    assert result["requires_review"] is True
+    assert result["payment_decision"] == "BLOCKED"

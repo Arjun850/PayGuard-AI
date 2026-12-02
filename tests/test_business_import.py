@@ -117,3 +117,37 @@ def test_preview_masks_bank_details_and_neutralizes_spreadsheet_formulas(workspa
     assert preview["bank_account"] == "••••6789"
     assert preview["name"] == "'=2+2"
     assert "000123456789" not in str(preview)
+
+
+def test_overlapping_imports_and_repeated_commit(workspace):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    barrier = Barrier(2)
+    def worker(_):
+        batch = parse_csvs(workspace)
+        barrier.wait(timeout=10)
+        return check_import(batch, commit=True).committed
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(worker, range(2))) == [False, True]
+    counts = get_counts()
+    assert counts["vendors"] == counts["purchase_orders"] == 1
+    assert counts["goods_receipts"] == 2
+    assert not check_import(parse_csvs(workspace), commit=True).committed
+    assert get_counts() == counts
+
+
+@pytest.mark.parametrize("kind,column", [("order_lines","quantity"), ("goods_receipts","received_quantity")])
+@pytest.mark.parametrize("invalid", ["20%", "₹2", "1.25"])
+def test_invalid_quantity_units_roll_back_csv(workspace, kind, column, invalid):
+    import csv
+    import io
+    rows = list(csv.reader(io.StringIO(workspace[kind].decode("utf-8-sig"))))
+    rows[1][rows[0].index(column)] = invalid
+    buffer = io.StringIO()
+    csv.writer(buffer).writerows(rows)
+    workspace[kind] = buffer.getvalue().encode()
+    before = get_counts()
+    result = check_import(parse_csvs(workspace), commit=True)
+    assert (kind, 2) in result.row_errors
+    assert not result.committed and get_counts() == before

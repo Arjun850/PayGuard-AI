@@ -1,6 +1,6 @@
 # Local implementation and verification
 
-Baseline commit 3f1652d on development-v2 passed 419 tests. The local implementation is on codex/local-ap-workspace. Current suite passed 495 tests with five PyMuPDF binding deprecation warnings. Python compilation, dependency consistency and Git whitespace checks passed.
+Baseline commit 3f1652d on development-v2 passed 419 tests. The local implementation is on codex/local-ap-workspace. The independent handover passed 495 tests. The December 2 freeze passed 577 tests with five PyMuPDF binding deprecation warnings. Python compilation, dependency consistency and Git whitespace checks passed.
 
 | Workstream | Result |
 | --- | --- |

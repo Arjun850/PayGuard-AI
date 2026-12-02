@@ -23,3 +23,7 @@ Expected decisions are the packaged regression expectations. The live campaign r
 | 15_modified_duplicate.pdf | BLOCKED | BLOCKED | False | POTENTIAL_DUPLICATE, OVERBILLING, NO_GOODS_RECEIVED |
 | 16_minor_rounding.pdf | PAYMENT_READY | PAYMENT_READY | True | None |
 | 17_unauthorized_price.pdf | ON_HOLD | ON_HOLD | False | PRICE_MISMATCH |
+
+## Freeze recheck with live Gemini
+
+Five synthetic samples were selected for a second run. Sample 01 registered as PAYMENT_READY. Sample 02 was BLOCKED after 01. Sample 04 reached MANUAL_REVIEW for partial delivery. Sample 06 was BLOCKED for BANK_MISMATCH. Sample 11 reached MANUAL_REVIEW for EXTRACTION_UNVERIFIED with no bank mismatch. Only 01 registered. These five observations supplement the historical 17-row campaign above.

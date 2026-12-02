@@ -2,6 +2,7 @@
 
 A local accounts payable workspace for invoice verification, procurement records and exception review.
 
+- [Frozen audit, test evidence and known limitations](docs/review/final-audit.md)
 - [Local startup and configuration](docs/deployment.md)
 - [Five-minute recording and interview notes](docs/recording.md)
 - [Verified sample decisions](docs/sample-results.md)

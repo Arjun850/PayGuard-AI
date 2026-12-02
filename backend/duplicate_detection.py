@@ -155,6 +155,9 @@ def detect_duplicate(invoice, vendor_id=None, po_id=None, session=None):
                 # Financial validation handles invalid totals.
                 return build_result()
 
+            if not 0 <= total_paise <= (1 << 63) - 1:
+                return build_result()
+
             amount_tolerance = min(
                 50000,
                 max(0, total_paise // 100),
@@ -166,7 +169,7 @@ def detect_duplicate(invoice, vendor_id=None, po_id=None, session=None):
                     Invoice.po_id == po_id,
                     Invoice.total_amount.between(
                         total_paise - amount_tolerance,
-                        total_paise + amount_tolerance,
+                        min((1 << 63) - 1, total_paise + amount_tolerance),
                     ),
                     func.upper(
                         func.trim(Invoice.invoice_number)
@@ -192,7 +195,10 @@ def detect_duplicate(invoice, vendor_id=None, po_id=None, session=None):
                         "severity": "MEDIUM",
                         "message": (
                             "Another invoice has the same "
-                            "vendor, PO, date and total amount."
+                            "vendor, PO, date and total amount. This can also occur "
+                            "with split billing. The register does not link individual "
+                            "invoices to receipts, so unused PO capacity cannot "
+                            "establish that this is a separate delivery."
                         ),
                         "existing_invoice_id": candidate.id,
                         "existing_invoice_number": (

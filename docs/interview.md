@@ -14,3 +14,5 @@ Gemini handles variable layouts and supplier explanations. Decimal calculations 
 **How would a new business use the tool?** Register its vendor, issue a multi-line PO and enter deliveries, either manually or using a confirmed CSV batch. The integration test demonstrates a corrected submission using this path.
 
 **What surprised you in live testing?** The scanned sample reached manual review with known fields. Live extraction also reported a bank mismatch, which raised the decision to blocked. Neither run registered a payable.
+
+See [interviewer challenges and observed outcomes](../INTERVIEW_EDGE_CASES.md) for the final split-billing, scan, concurrency, advisory text and review cases. A payment-ready decision creates a local register entry. Payment execution stays with the finance approver.
