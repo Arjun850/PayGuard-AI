@@ -1,5 +1,8 @@
 # PayGuard AI independent review · December 2, 2026
 
+The subsequent deployment preparation is documented in the [release verification](release.md). Earlier observations below describe checkpoint efed881.
+
+
 **Verdict.** Suitable for independent review and a local synthetic-data demonstration. Same-PO equal-value split billing has a known false positive. Confidential production data, unattended payment release and hosted operation are outside the verified scope.
 
 ## Financial and operational evidence

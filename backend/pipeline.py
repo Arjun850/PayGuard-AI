@@ -438,39 +438,44 @@ def save_invoice(
         return record.id, "Invoice saved successfully."
 
 
-def process_invoice(file_path, on_stage=None, *, rehearsal=False):
+def process_invoice(file_path, on_stage=None, *, rehearsal=False, filename=None):
 
     from backend.processing_lock import processing_guard
 
-    with processing_guard() as acquired:
+    try:
+        with processing_guard() as acquired:
+            if not acquired:
+                raise RuntimeError("Invoice processing is temporarily unavailable.")
+            return _process_invoice(file_path, on_stage=on_stage,
+                                    rehearsal=rehearsal, filename=filename)
+    except BaseException:
+        # Streamlit navigation can unwind the script outside the ordinary
+        # exception path. Release the shared writer guard before reconciliation.
+        from backend.recovery import recover_interrupted_runs
+        recover_interrupted_runs()
+        raise
 
-        if not acquired:
-            raise RuntimeError(
-                "Invoice processing is temporarily unavailable."
-            )
 
-        return _process_invoice(
-            file_path,
-            on_stage=on_stage,
-            rehearsal=rehearsal,
-        )
+def _process_invoice(file_path, on_stage=None, *, rehearsal=False, filename=None):
 
-
-def _process_invoice(file_path, on_stage=None, *, rehearsal=False):
-
-    file_path = Path(file_path)
+    uploaded = isinstance(file_path, bytes)
+    if uploaded:
+        filename = Path(filename or "invoice.pdf").name
+    else:
+        file_path = Path(file_path)
+        filename = file_path.name
 
     run_id = str(uuid4())
     start_time = time.perf_counter()
 
     create_processing_run(
         run_id,
-        file_path.name
+        filename
     )
 
     result = {
         "run_id": run_id,
-        "filename": file_path.name,
+        "filename": filename,
         "processing_mode": "LOCAL_REHEARSAL" if rehearsal else "LIVE_GEMINI",
         "status": "PROCESSING"
     }
@@ -560,10 +565,10 @@ def _process_invoice(file_path, on_stage=None, *, rehearsal=False):
 
         start_stage("UPLOAD")
 
-        if not file_path.exists():
+        if not uploaded and not file_path.exists():
             raise FileNotFoundError("Invoice file not found.")
 
-        if file_path.suffix.lower() != ".pdf":
+        if Path(filename).suffix.lower() != ".pdf":
             raise ValueError("Only PDF invoices are supported.")
 
         file_hash = calculate_file_hash(file_path)
@@ -580,7 +585,7 @@ def _process_invoice(file_path, on_stage=None, *, rehearsal=False):
             "SUCCESS",
             "Invoice PDF received.",
             {
-                "filename": file_path.name,
+                "filename": filename,
                 "file_hash": file_hash
             }
         )
@@ -598,6 +603,8 @@ def _process_invoice(file_path, on_stage=None, *, rehearsal=False):
 
         # Use the independently calculated file hash.
         invoice["file_hash"] = file_hash
+        if uploaded:
+            invoice["source_file"] = filename
 
         result["invoice"] = invoice
 

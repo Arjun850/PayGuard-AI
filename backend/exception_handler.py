@@ -91,6 +91,9 @@ Return only valid JSON using this structure:
 Verification results:
 """
 
+    policy = rule_based_resolution(risk, "RULE_ENGINE", {})
+    # The model may prioritize approved investigation steps, never author payment guidance.
+    prompt += "\nChoose resolution_steps verbatim from this approved list: " + json.dumps(policy["resolution_steps"])
     ai_metadata = {}
 
     try:
@@ -134,17 +137,14 @@ Verification results:
             ):
                 raise ValueError(f"Invalid field: {field}")
 
-        result = {
-            field: result[field]
-            for field in required_fields
-        }
-
-        result["requires_review"] = True
+        steps = result["resolution_steps"]
+        if any(step not in policy["resolution_steps"] for step in steps):
+            raise ValueError("Unapproved investigation step.")
+        result = policy.copy()
+        result["resolution_steps"] = list(dict.fromkeys(steps + policy["resolution_steps"]))
         result["generated_by"] = "GEMINI_AI"
+        result["policy_version"] = 1
         result["ai_metadata"] = ai_metadata
-        result["priority"] = risk["risk_level"]
-        result["payment_decision"] = decision
-
         return result
 
     except Exception as error:

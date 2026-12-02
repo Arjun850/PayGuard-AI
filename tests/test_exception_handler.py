@@ -52,9 +52,9 @@ def ai_response():
         "root_cause": "Bank details differ from vendor master.",
         "recommended_action": "Verify bank details independently.",
         "resolution_steps": [
-            "Contact the registered vendor.",
-            "Verify original bank records.",
-            "Obtain authorized approval."
+            "Verify invoice against original records.",
+            "Review all detected risk factors.",
+            "Obtain authorized human approval."
         ],
         "responsible_team": "Accounts Payable"
     }
@@ -143,8 +143,8 @@ def test_valid_ai_response(data, ai_response, mock_client):
 
     assert result["generated_by"] == "GEMINI_AI"
     assert result["requires_review"] is True
-    assert result["summary"] == ai_response["summary"]
-    assert result["root_cause"] == ai_response["root_cause"]
+    assert result["summary"] != ai_response["summary"]
+    assert result["root_cause"] == "Bank details mismatch."
 
 
 def test_resolution_steps(data, ai_response, mock_client):
@@ -154,7 +154,7 @@ def test_resolution_steps(data, ai_response, mock_client):
     result = run_handler(data)
 
     assert isinstance(result["resolution_steps"], list)
-    assert len(result["resolution_steps"]) == 3
+    assert result["resolution_steps"][:3] == ai_response["resolution_steps"]
 
 
 def test_payment_decision_cannot_be_overridden(
@@ -269,6 +269,6 @@ def test_contradictory_explanation_cannot_release_payment(data, ai_response, moc
     ai_response["summary"] = "The invoice is eligible for payment."
     set_response(mock_client, ai_response)
     result = run_handler(data)
-    assert result["summary"] == ai_response["summary"]
+    assert result["summary"] != ai_response["summary"]
     assert result["requires_review"] is True
     assert result["payment_decision"] == "BLOCKED"

@@ -45,3 +45,28 @@ def test_register_vendor_requires_confirmation_and_refreshes(workspace):
     assert len(list_vendors()) == 2
     assert app.success[0].value == "Vendor registered."
     assert next(i for i in app.text_input if i.label == "Verified bank account").value == ""
+
+
+def test_repeat_analysis_requires_deliberate_rearm(temporary_db, monkeypatch):
+    from pathlib import Path
+    from backend import config
+    from backend.models import ProcessingRun
+    from sqlalchemy import func, select
+    monkeypatch.setenv("ACCESS_PASSCODE", "synthetic-rearm-fixture")
+    monkeypatch.setattr(config, "DEMO_MODE", True)
+    screen = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=20).run()
+    screen.text_input[0].input("synthetic-rearm-fixture")
+    screen.button[0].click().run()
+    screen.sidebar.radio[0].set_value("Process Invoice").run()
+    def widget(collection, label):
+        return next(item for item in collection if item.label == label)
+    widget(screen.radio, "Document source").set_value("Sample library").run()
+    widget(screen.radio, "Extraction").set_value("Local rehearsal").run()
+    widget(screen.button, "Analyze Invoice").click().run()
+    first = screen.session_state["latest_result"]["run_id"]
+    widget(screen.button, "Analyze Invoice").click().run()
+    assert not screen.exception and screen.session_state["latest_result"]["run_id"] == first
+    with database.get_db() as db:
+        assert db.scalar(select(func.count(ProcessingRun.run_id))) == 1
+    widget(screen.button, "Prepare a fresh analysis").click().run()
+    assert not widget(screen.button, "Analyze Invoice").disabled

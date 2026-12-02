@@ -37,3 +37,33 @@ def test_packaged_decision(temporary_db, monkeypatch, filename, expected):
     assert result["status"] == "COMPLETED"
     assert result["decision"] == expected
     assert bool(result.get("invoice_id")) == (expected == "PAYMENT_READY")
+
+
+def test_in_memory_upload_registers_without_named_tempfile(temporary_db, monkeypatch):
+    monkeypatch.setattr(config, "DEMO_MODE", True)
+    seed_database()
+    sample = Path(__file__).resolve().parents[1] / "sample_invoices/01_genuine_invoice.pdf"
+    data = sample.read_bytes()
+    first = process_invoice(data, filename="received.pdf", rehearsal=True)
+    assert first["decision"] == "PAYMENT_READY"
+    assert first["filename"] == first["invoice"]["source_file"] == "received.pdf"
+    assert process_invoice(data, filename="copy.pdf", rehearsal=True)["decision"] == "BLOCKED"
+
+
+def test_cancelled_upload_is_reconciled_before_return(temporary_db, monkeypatch):
+    from sqlalchemy import select
+    from backend.database import get_db
+    from backend.models import ProcessingRun
+    monkeypatch.setattr(config, "DEMO_MODE", True)
+    seed_database()
+    class Cancelled(BaseException):
+        pass
+    def cancel(stage, status, evidence):
+        if stage == "EXTRACTION":
+            raise Cancelled()
+    with pytest.raises(Cancelled):
+        process_invoice(b"synthetic", filename="cancelled.pdf", on_stage=cancel, rehearsal=True)
+    with get_db() as db:
+        run = db.scalar(select(ProcessingRun))
+        assert run.status != "PROCESSING" and run.invoice_id is None
+        assert '"ON_HOLD"' in run.result_json

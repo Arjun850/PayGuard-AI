@@ -1,5 +1,8 @@
 # Independent development review
 
+The subsequent deployment preparation is documented in the [release verification](release.md). Earlier observations below describe checkpoint efed881.
+
+
 **Scope.** Local single-workspace accounts payable MVP for PS-1. A PDF yields an auditable payment recommendation. Registration reserves verified invoice quantities and financial balances. An authorized finance approver retains payment authority. All evaluation examples are synthetic.
 
 ## Acceptance checklist against the master handover

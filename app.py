@@ -1,7 +1,7 @@
 import os
 import json
+import base64
 import hashlib
-import tempfile
 
 from backend.financial import to_decimal, from_paise
 from pathlib import Path
@@ -428,6 +428,17 @@ def render_audit_trail(trail):
                 st.json(event["evidence"])
 
 
+def private_download(label, data, file_name, mime, **_):
+    # The authorized session carries the bytes. Streamlit's shared media store
+    # never receives private reports or drafts.
+    payload = base64.b64encode(data.encode("utf-8")).decode("ascii")
+    link = (f'<a download="{escape(file_name, quote=True)}" '
+            f'href="data:{mime};base64,{payload}" '
+            'style="font:16px sans-serif;color:#56cfb2">'
+            f'{escape(label)}</a>')
+    st.iframe(link, height=40, alt=label)
+
+
 def download_report(result):
 
     invoice = result.get("invoice") or {}
@@ -443,7 +454,7 @@ def download_report(result):
         for character in str(invoice_number)[:80]
     )
 
-    st.download_button(
+    private_download(
         label="Download Verification Report (JSON)",
         data=json.dumps(
             result,
@@ -1214,7 +1225,7 @@ def render_supplier_email(result):
             f"{body}"
         )
 
-        st.download_button(
+        private_download(
             "Download Email Draft",
             data=message,
             file_name="supplier_email_draft.txt",
@@ -1362,6 +1373,14 @@ def render_po_suggestions(result):
 def render_result(result):
 
     result = masked_report(result)
+    resolution = result.get("resolution") or {}
+    if resolution.get("generated_by") == "GEMINI_AI" and resolution.get("policy_version") != 1:
+        # Historical reports may contain unconstrained model prose. Preserve stored evidence.
+        from backend.exception_handler import rule_based_resolution
+        risk = dict(result.get("risk") or {})
+        risk.update(decision=result.get("decision"), risk_level=risk.get("risk_level", "REVIEW"),
+                    risk_factors=risk.get("risk_factors") or [])
+        result["resolution"] = rule_based_resolution(risk, "RULE_ENGINE", result["resolution"].get("ai_metadata", {}))
 
     st.divider()
 
@@ -2322,7 +2341,9 @@ elif page == "Process Invoice":
                         "Preview page", min_value=1, max_value=total_pages, value=1,
                         step=1, key=f"preview_{upload_id}"
                     ) if total_pages > 1 else 1
-                    st.image(render_page(document[int(selected_page) - 1], 1.3), width="stretch")
+                    preview = render_page(document[int(selected_page) - 1], 1.3)
+                    encoded = base64.b64encode(preview).decode("ascii")
+                    st.html(f'<img alt="Invoice preview" style="width:100%" src="data:image/png;base64,{encoded}">')
 
             except DocumentError as exc:
                 st.error(str(exc))
@@ -2357,13 +2378,10 @@ elif page == "Process Invoice":
 
             if st.button(
                 "Analyze Invoice",
+                disabled=st.session_state.get("latest_result") is not None,
                 type="primary",
                 width="stretch"
-            ):
-
-                st.session_state.pop(
-                    "latest_result", None
-                )
+            ) and st.session_state.get("latest_result") is None:
 
                 try:
 
@@ -2461,25 +2479,9 @@ elif page == "Process Invoice":
                                 ),
                             )
 
-                        with tempfile.TemporaryDirectory() as folder:
-
-                            safe_name = safe_filename(filename)
-
-                            file_path = (
-                                Path(folder) / safe_name
-                            )
-
-                            file_path.write_bytes(file_data)
-
-                            result = process_invoice(
-                                file_path,
-                                on_stage=update_live_stage,
-                                rehearsal=rehearsal,
-                            )
-
-                            st.session_state[
-                                "latest_result"
-                            ] = result
+                        result = process_invoice(file_data, filename=safe_filename(filename),
+                                                 on_stage=update_live_stage, rehearsal=rehearsal)
+                        st.session_state["latest_result"] = result
 
                         if result.get("status") == "COMPLETED":
 
@@ -2510,6 +2512,8 @@ elif page == "Process Invoice":
                     st.error("Verification stopped. Check Invoice History for the recorded stage and retry.")
 
         if "latest_result" in st.session_state:
+            st.button("Prepare a fresh analysis", help="Run again after correcting records or a service failure.",
+                      on_click=lambda: st.session_state.pop("latest_result", None))
 
             st.caption(
                 "Analysis result for the current document"
@@ -2650,7 +2654,7 @@ elif page == "Invoice History":
 
                 export_data[column] = export_data[column].map(csv_cell)
 
-            st.download_button(
+            private_download(
                 "Export History (CSV)",
                 data=export_data.to_csv(index=False),
                 file_name="payguard_invoice_history.csv",
@@ -2766,7 +2770,7 @@ elif page == "Audit Logs":
 
         render_audit_trail(trail)
 
-        st.download_button(
+        private_download(
             "Download Audit Trail",
             data=json.dumps(
                 trail,

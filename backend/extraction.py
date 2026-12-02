@@ -36,6 +36,10 @@ def extract_pdf_text(file_path):
 
 
 def calculate_file_hash(file_path):
+    if isinstance(file_path, bytes):
+        if len(file_path) > MAX_UPLOAD_MB * 1024 * 1024:
+            raise ValueError("Invoice exceeds the upload size limit.")
+        return hashlib.sha256(file_path).hexdigest()
     path = Path(file_path)
     if path.stat().st_size > MAX_UPLOAD_MB * 1024 * 1024:
         raise ValueError("Invoice exceeds the upload size limit.")
@@ -175,7 +179,7 @@ def finalize_extraction(file_path, document, extracted_data, ai_metadata):
         file_path
     )
 
-    extracted_data["source_file"] = Path(file_path).name
+    extracted_data["source_file"] = "invoice.pdf" if isinstance(file_path, bytes) else Path(file_path).name
 
     return extracted_data
 

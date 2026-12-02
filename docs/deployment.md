@@ -1,8 +1,34 @@
-# Local run and deployment preparation
+# Deploy the synthetic demo on Streamlit Community Cloud
+
+1. Extract the release ZIP. Commit the **contents** of PayGuard-AI to a GitHub repository you control. At the repository root confirm app.py, requirements.txt, .streamlit/config.toml and sample_invoices/ are present. The ZIP itself is not an application entry point.
+2. In Streamlit Community Cloud choose **Create app**, select the repository and branch, and enter **app.py** for the main file. In **Advanced settings** select **Python 3.13**.
+3. Paste the following **top-level TOML strings** into the app's Secrets panel. Replace both credential placeholders and the model placeholder before starting. Choose a Gemini model enabled for your API key and supporting structured responses and PDF page images.
+
+    ```toml
+    APP_ENV = "demo"
+    DEMO_MODE = "true"
+    DEMO_RESET_ENABLED = "false"
+    ACCESS_PASSCODE = "<unique random secret, 16 to 128 characters>"
+    GEMINI_API_KEY = "<your restricted Gemini API key>"
+    GEMINI_MODEL = "<your enabled Gemini model ID>"
+    GEMINI_REQUEST_LIMIT = "100"
+    MAX_UPLOAD_MB = "5"
+    ```
+
+4. Leave DATABASE_URL unset. The first authenticated session initializes the SQLite schema and seeds the synthetic demonstration dataset. Subsequent starts preserve the existing database while its disk exists. Leave DEMO_RESET_SECRET unset. GEMINI_FALLBACK_MODEL and GEMINI_SECONDARY_FALLBACK_MODEL are optional model IDs. A missing passcode keeps the application locked. A missing key or model permits sample-library local rehearsal only.
+5. Deploy from your own account. Sign in, verify five vendors, eight orders and seven receipts on a fresh database, then analyze sample 01 and sample 02 in that order. Expect PAYMENT_READY then BLOCKED. Verify Audit Logs and sign out. If demo history already exists, check prior registrations before interpreting a duplicate. The automatic demo never executes payments.
+
+**Hosting boundary.** Use a single instance and synthetic data only. Community Cloud local files and process quotas can reset on restart or replacement. Use a new process for the release so files served by an older build are retired. Never upload real invoices to this demo. For uploads, the live mode sends text or page images to the configured provider. A download already saved by an authenticated user stays in their possession.
+
+**Verified environment.** The complete suite runs under macOS Python 3.13. A pip binary-only resolver dry run found compatible CPython 3.13 Linux x86-64 packages for the full requirements file. This checks dependency availability. Hosted startup, Linux native execution, quota and cold-start latency still require a target smoke check.
+
+[Community Cloud deployment instructions](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy) · [Streamlit secrets management](https://docs.streamlit.io/develop/concepts/connections/secrets-management)
+
+## Local run and deployment preparation
 
 Use Python 3.13 on macOS or Linux. From the repository root create a venv, install requirements-dev.txt and copy .env.example to .env on first setup. Configure ACCESS_PASSCODE with a private 16–128 character value. Set GEMINI_API_KEY and GEMINI_MODEL to authorized values for live extraction. Keep secrets outside source control. Synthetic sample rehearsal works offline.
 
-    DEMO_MODE=true DATABASE_URL=sqlite:///database/payguard_workspace.db .venv/bin/streamlit run app.py
+    DEMO_MODE=true DATABASE_URL=sqlite:///database/payguard_workspace.db .venv/bin/streamlit run app.py --server.address 127.0.0.1
     .venv/bin/python -m pytest -q
 
 Open http://127.0.0.1:8501 and enter the configured passcode. The first authenticated session initializes tables and seeds a fresh demo database. For a clean recording, choose a new database filename. Existing databases retain their history. Standard mode uses the configured database without automatic seeding.

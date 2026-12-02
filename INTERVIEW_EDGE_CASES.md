@@ -1,5 +1,8 @@
 # Interview questions and evidence
 
+The subsequent deployment preparation is documented in the [release verification](docs/review/release.md). Earlier observations below describe checkpoint efed881.
+
+
 Use four cases in conversation: duplicate after registration, partial delivery, changed bank and uncertain scan. The filmed sequence needs only the genuine invoice and one exception. “Observed” refers to the named test or demonstration and its stated scope.
 
 | Interview question and AP consequence | Current mechanism and code | Input, expected and observed | Limitation | Candidate explanation |
