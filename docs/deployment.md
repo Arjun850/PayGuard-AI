@@ -24,6 +24,10 @@
 
 [Community Cloud deployment instructions](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy) · [Streamlit secrets management](https://docs.streamlit.io/develop/concepts/connections/secrets-management)
 
+## Optional public evaluator access
+
+For a synthetic shared demo, set both top-level Secrets strings `DEMO_MODE = "true"` and `PUBLIC_DEMO_ACCESS = "true"`. Restart the app after changing these startup settings. New visitors enter the workspace directly. They can consume the shared Gemini quota and change demo records. Keep `DEMO_RESET_ENABLED = "false"` and retain the existing private passcode for rollback. To restore sign-in, set `PUBLIC_DEMO_ACCESS = "false"` and restart. Streamlit platform viewer permissions apply separately.
+
 ## Local run and deployment preparation
 
 Use Python 3.13 on macOS or Linux. From the repository root create a venv, install requirements-dev.txt and copy .env.example to .env on first setup. Configure ACCESS_PASSCODE with a private 16–128 character value. Set GEMINI_API_KEY and GEMINI_MODEL to authorized values for live extraction. Keep secrets outside source control. Synthetic sample rehearsal works offline.

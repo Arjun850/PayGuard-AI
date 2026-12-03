@@ -70,3 +70,24 @@ def test_repeat_analysis_requires_deliberate_rearm(temporary_db, monkeypatch):
         assert db.scalar(select(func.count(ProcessingRun.run_id))) == 1
     widget(screen.button, "Prepare a fresh analysis").click().run()
     assert not widget(screen.button, "Analyze Invoice").disabled
+
+
+@pytest.mark.parametrize("demo,public", [(False, False), (False, True), (True, False), (True, True)])
+def test_public_access_requires_both_flags(temporary_db, monkeypatch, demo, public):
+    from pathlib import Path
+    from backend import config
+    # The app caches startup across AppTest instances; initialize this isolated fixture.
+    database.init_db()
+    monkeypatch.setattr(config, "DEMO_MODE", demo)
+    monkeypatch.setattr(config, "PUBLIC_DEMO_ACCESS", public)
+    monkeypatch.setenv("ACCESS_PASSCODE", "synthetic-access-fixture")
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py")).run()
+    assert not app.exception
+    if demo and public:
+        app.sidebar.radio[0].set_value("Invoice History").run()
+        assert not app.exception and app.sidebar.radio[0].value == "Invoice History"
+        assert "access_token" not in app.session_state
+        monkeypatch.setattr(config, "PUBLIC_DEMO_ACCESS", False)
+        app.run()
+    assert any(w.label == "Access Passcode" for w in app.text_input)
+    assert not app.sidebar.radio

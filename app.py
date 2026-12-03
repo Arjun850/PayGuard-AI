@@ -21,6 +21,7 @@ from ui.style import WORKSPACE_CSS
 
 from backend.config import (
     DEMO_MODE,
+    PUBLIC_DEMO_ACCESS,
     DEMO_RESET_ENABLED,
     MAX_UPLOAD_MB,
 )
@@ -103,7 +104,13 @@ def render_lockout_countdown():
     )
 
 
+public_demo = DEMO_MODE and PUBLIC_DEMO_ACCESS
+
+
 def require_application_access():
+    if public_demo:
+        st.session_state.pop("access_token", None)
+        return
 
     secret = os.getenv("ACCESS_PASSCODE", "")
 
@@ -1966,7 +1973,8 @@ with st.sidebar:
         key="workspace_page",
     )
     st.divider()
-    st.button("Sign out", on_click=sign_out, icon=":material/logout:")
+    if not public_demo:
+        st.button("Sign out", on_click=sign_out, icon=":material/logout:")
 
     if DEMO_MODE and DEMO_RESET_ENABLED:
 

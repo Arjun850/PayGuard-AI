@@ -13,6 +13,8 @@ DEMO_MODE = (
     os.getenv("DEMO_MODE", "false").strip().lower() == "true"
 )
 
+PUBLIC_DEMO_ACCESS = os.getenv("PUBLIC_DEMO_ACCESS", "false").strip().lower() == "true"
+
 DATABASE_DIR = BASE_DIR / "database"
 DATABASE_DIR.mkdir(parents=True, exist_ok=True)
 
